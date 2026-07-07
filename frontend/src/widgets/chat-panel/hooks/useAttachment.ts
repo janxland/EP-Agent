@@ -13,7 +13,7 @@
  * 不关心上传细节。
  */
 
-import { useState, useCallback, type ClipboardEvent } from 'react'
+import { useState, useCallback, useRef, type ClipboardEvent } from 'react'
 import {
   readWorkspaceFile,
   uploadFileToWorkspace,
@@ -92,6 +92,9 @@ interface UseAttachmentOptions {
   insertMention?: (path: string, label: string, size: number) => void
 }
 
+// resolvedProjectId ref — 供 createFromFileRef 闭包读取最新值，避免 stale closure
+const _projIdRef = { current: '' }
+
 export function useAttachment({
   activeWorkspaceId,
   resolvedProjectId,
@@ -99,6 +102,10 @@ export function useAttachment({
   insertText,
   insertMention,
 }: UseAttachmentOptions) {
+  // 始终保持最新 resolvedProjectId，供 createFromFileRef 闭包读取
+  const projIdRef = useRef(resolvedProjectId)
+  projIdRef.current = resolvedProjectId
+
   const [attachment, setAttachment] = useState<Attachment | null>(null)
   const [uploadTip, setUploadTip] = useState<UploadTip | null>(null)
 
@@ -178,6 +185,8 @@ export function useAttachment({
     size: number,
   ): Promise<Attachment | null> => {
     if (!activeWorkspaceId) return null
+    // 通过 ref 读取最新 resolvedProjectId，避免闭包捕获旧值导致跨项目读取错误文件
+    const currentProjId = projIdRef.current
     const ext = label.split('.').pop()?.toLowerCase() ?? ''
     const isMidi  = ['mid', 'midi'].includes(ext)
     const isAudio = ['mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(ext)
@@ -189,13 +198,13 @@ export function useAttachment({
         const kind: AttachmentKind = isMidi ? 'midi' : isAudio ? 'audio' : 'image'
         return { kind, name: label, content: '', workspace_path: path, size }
       } else if (isText) {
-        const content = await readWorkspaceFile(activeWorkspaceId, path)
+        const content = await readWorkspaceFile(activeWorkspaceId, path, currentProjId)
         const kind: AttachmentKind = ext === 'json' ? 'json' : 'text'
         return { kind, name: label, content, workspace_path: path, size: content.length }
       }
     } catch { /* 静默失败 */ }
     return null
-  }, [activeWorkspaceId])
+  }, [activeWorkspaceId]) // projIdRef 通过 ref 读取，不需要加入依赖
 
   const clearAttachment = useCallback(() => setAttachment(null), [])
 

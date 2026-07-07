@@ -206,12 +206,11 @@ class EditAgent:
         }
 
     async def run_with_ctx(self, ctx: "RunContext") -> dict:
-        """v4.0 解耦接口：从 RunContext 解包参数，调用原 run()。"""
-        from app.pipeline import db as _db
-        session_getter = ctx.extra.get("session_getter") or _db.get_session
-        session_saver  = ctx.extra.get("session_saver")  or _db.save_session
-        edit_fn        = ctx.extra.get("edit_fn") or (lambda *a, **kw: None)
-        todo_mgr       = ctx.extra.get("todo_mgr")
+        """v4.0 解耦接口：从 RunContext 解包参数，调用原 run()。
+        AGENT-2 修复：session_getter/saver 通过 ctx 属性统一解包（fallback 逻辑在 RunContext 中）。
+        """
+        edit_fn  = ctx.extra.get("edit_fn") or (lambda *a, **kw: None)
+        todo_mgr = ctx.extra.get("todo_mgr")
         if todo_mgr is None:
             from app.agentcore.todo_manager import TodoManager as _TM
             todo_mgr = _TM()
@@ -222,7 +221,7 @@ class EditAgent:
             publish=ctx.publish,
             edit_fn=edit_fn,
             todo_mgr=todo_mgr,
-            session_getter=session_getter,
-            session_saver=session_saver,
+            session_getter=ctx.session_getter,
+            session_saver=ctx.session_saver,
             workspace_id=ctx.workspace_id,
         )

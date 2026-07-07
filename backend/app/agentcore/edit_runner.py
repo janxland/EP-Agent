@@ -36,8 +36,9 @@ from app.pipeline.domain import ScoreMeta
 Publisher = Callable[[str, dict], Awaitable[None]]
 Scene = Literal["editor", "player", "daw", "raw"]
 
-MAX_EDIT_ROUNDS = 5  # edit 域最多 5 轮 ReAct
-                     # 简单修改(1轮) / 分析+修改(2轮) / 转调+验证+修正(3轮) / 复杂风格改编(4-5轮)
+MAX_EDIT_ROUNDS = 8  # edit 域最多 8 轮 ReAct
+                     # 简单修改(1轮) / 分析+修改(2轮) / 转调+验证+修正(3轮)
+                     # 读文件+验证+生成MIDI(3轮) / 复杂风格改编(4-5轮) / 多步骤组合任务(6-8轮)
 
 # ── tools/ 扫描已由 universal_runner.py 在模块加载时统一完成，此处无需重复扫描 ──
 # （edit_runner 始终由 EditAgent 调用，而 EditAgent 由 universal_runner 调度，

@@ -32,7 +32,9 @@ export function useContextUsage({ sessionId, status, messages }: UseContextUsage
 
     const msgCount = messages.length
     const sessionChanged = lastSessionRef.current !== sessionId
-    const msgsChanged    = lastMsgCountRef.current !== msgCount
+    // 修复：session 切换后 messages 被清空为 0，若切换前后 length 相同则 msgsChanged=false
+    // 导致新 session 首次不触发查询。加入 sessionChanged 强制触发，保证切换后必查一次。
+    const msgsChanged = lastMsgCountRef.current !== msgCount || sessionChanged
 
     // session 未变且消息数未变：跳过，避免重复请求
     if (!sessionChanged && !msgsChanged) return

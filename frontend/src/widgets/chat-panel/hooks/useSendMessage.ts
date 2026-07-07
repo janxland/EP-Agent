@@ -54,12 +54,16 @@ export function useSendMessage({
     }
   }, [status])
 
+  // status ref — 避免 handleSend 闭包依赖 status 导致函数频繁重建
+  const statusRef = useRef(status)
+  statusRef.current = status
+
   const handleSend = useCallback(async (
     text: string,
     attachment: Attachment | null,
   ) => {
     if (!text.trim() || !sessionId) return
-    if (inflightRef.current || status === 'running') return
+    if (inflightRef.current || statusRef.current === 'running') return
     inflightRef.current = true
 
     // 胶囊引用：始终使用 workspace_path
@@ -93,7 +97,8 @@ export function useSendMessage({
       inflightRef.current = false
       failRun(msg)
     })
-  }, [status, sessionId, resolvedWorkspaceId, resolvedProjectId,
+  // status 通过 ref 读取，不再列入依赖——避免每次 status 变化都重建函数引用，减少 InputBox re-render
+  }, [sessionId, resolvedWorkspaceId, resolvedProjectId,
       addOptimisticUserMessage, startRun, failRun])
 
   const handleAbort = useCallback(() => {

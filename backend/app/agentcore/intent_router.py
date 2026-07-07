@@ -66,6 +66,12 @@ def _build_router_system(role_id: str | None = None) -> str:
   - 附件是 .abc 文件（ABC Notation 格式）时，也必须路由到 convert！
   - ABC 文件含有 X:/T:/K: 等字段，是乐谱格式，不是普通文本！
 
+⚠️ 特别注意 audio 域（若在上方列出）：
+  - 用户说「生成一首歌」「帮我生成音乐」「用 MiniMax/Suno 生成」→ 必须路由到 audio！
+  - 消息里含有 ABC 旋律内容（如 z8|[DA_g]4 等符号）且用户要求「生成音乐/歌曲」→ 仍是 audio！
+  - ABC 内容是「旋律参考」，不是「附件」，不要因为有 ABC 符号就误判为 voice 或 convert！
+  - 只有用户明确说「克隆音色」「用XX的声音」「参考音频合成语音」才是 voice！
+
 ⚠️ 特别注意「转 MIDI」请求：
   - 若 session 已有谱子（has_score=true）且用户说「转 MIDI/导出 MIDI」→ 路由到 edit！
   - edit 域的 Agent 有 abc_to_midi 工具可直接完成转换！

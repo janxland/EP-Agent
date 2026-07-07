@@ -4,15 +4,17 @@
 设计原则：
 - 每个工具是独立的 @tool 注册函数，Agent 可自主决定调用
 - 支持异步轮询（Suno 异步任务）和同步响应（MiniMax）
-- 工具返回 dict，包含 audio_url / audio_b64 / duration 等字段
+- 工具返回 dict，包含 audio_url / audio_b64 / duration / workspace_path 等字段
 - API Key 从环境变量读取，未配置时工具返回友好错误
+- 音频自动落盘：生成完成后立即下载到项目工作区，返回 workspace_path
 
 工具清单：
   generate_audio_suno     - Suno AI 生成原创歌曲（支持歌词/纯音乐/风格）
-  generate_audio_minimax  - MiniMax music-2.6 生成原创歌曲
-  generate_cover_minimax  - MiniMax music-cover 翻唱已有参考音频
+  generate_audio_minimax  - MiniMax music-2.6 生成原创歌曲（自动落盘）
+  generate_cover_minimax  - MiniMax music-cover 翻唱已有参考音频（自动落盘）
   generate_lyrics_minimax - MiniMax 生成歌词（供后续 generate_audio_minimax 使用）
   abc_to_prompt           - 将 ABC 谱元信息转换为音频生成 prompt（辅助工具）
+  save_audio_from_url     - 将远程音频 URL 下载保存到工作区（通用落盘工具）
 """
 from __future__ import annotations
 
@@ -20,12 +22,64 @@ import asyncio
 import base64
 import json
 import time
+import re
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from app.agentcore.tools import tool
 from app.config import config
+
+
+# ─── 落盘辅助函数 ─────────────────────────────────────────────────────────────
+
+async def _download_and_save(audio_url: str, filename: str) -> str:
+    """
+    将远程音频 URL 下载并保存到当前 session 的项目工作区。
+    返回 workspace_path（相对路径），失败时返回空字符串。
+
+    filename: 建议文件名，如 "music_20240706_143022.mp3"
+    """
+    if not audio_url:
+        return ""
+    try:
+        from app.agentcore.session_context import get_current_project_root, remember_workspace_file, get_current_session_id
+        root = get_current_project_root()
+        if not root:
+            return ""
+
+        audio_dir = Path(root) / "audio"
+        audio_dir.mkdir(parents=True, exist_ok=True)
+
+        dest = audio_dir / filename
+        # 避免重名
+        if dest.exists():
+            stem, suffix = dest.stem, dest.suffix
+            dest = audio_dir / f"{stem}_{int(time.time())}{suffix}"
+
+        async with httpx.AsyncClient(timeout=120) as client:
+            resp = await client.get(audio_url)
+            resp.raise_for_status()
+            dest.write_bytes(resp.content)
+
+        workspace_path = f"audio/{dest.name}"
+        # 写入 session 重要记忆
+        sid = get_current_session_id()
+        if sid:
+            remember_workspace_file(sid, workspace_path, dest.name)
+        return workspace_path
+    except Exception as e:
+        import logging
+        logging.getLogger("ep_agent.audio_tools").warning("落盘失败: %s", e)
+        return ""
+
+
+def _safe_filename(title: str, suffix: str = ".mp3") -> str:
+    """将标题转为安全文件名，加时间戳避免重名"""
+    safe = re.sub(r'[^\w\u4e00-\u9fff\-]', '_', title or "music")[:30]
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    return f"{safe}_{ts}{suffix}"
 
 
 # ─── 常量（运行时从 config 读取，支持热更新）─────────────────────────────────
@@ -220,9 +274,11 @@ async def generate_lyrics_minimax(prompt: str) -> dict:
     if base.get("status_code", -1) != 0:
         raise RuntimeError(f"MiniMax 歌词生成失败: {base.get('status_msg')}")
 
-    lyrics = data.get("data", {}).get("lyrics", "")
-    title  = data.get("data", {}).get("title", prompt[:20])
-    return {"lyrics": lyrics, "title": title}
+    # 注意：响应字段是顶层 song_title/style_tags/lyrics，不在 data 子对象里
+    lyrics = data.get("lyrics", "")
+    title  = data.get("song_title", "") or prompt[:20]
+    style_tags = data.get("style_tags", "")
+    return {"lyrics": lyrics, "title": title, "style_tags": style_tags}
 
 
 @tool(group="audio")
@@ -289,6 +345,14 @@ async def generate_audio_minimax(
         result["audio_b64"] = _minimax_hex_to_b64(hex_str) if hex_str else ""
         result["audio_url"] = ""
 
+    # ── 自动落盘：下载临时 URL 到工作区，防止 24h 后失效 ──
+    if result.get("audio_url"):
+        fname = _safe_filename(prompt[:20], ".mp3")
+        wp = await _download_and_save(result["audio_url"], fname)
+        result["workspace_path"] = wp
+    else:
+        result["workspace_path"] = ""
+
     return result
 
 
@@ -335,13 +399,23 @@ async def generate_cover_minimax(
     audio_data = data.get("data", {})
     extra      = data.get("extra_info", {})
 
-    return {
+    cover_result = {
         "audio_url":   audio_data.get("audio", ""),
         "audio_b64":   "",
         "duration_ms": extra.get("music_duration", 0),
         "provider":    "minimax",
         "model":       model,
     }
+
+    # ── 自动落盘 ──
+    if cover_result.get("audio_url"):
+        fname = _safe_filename(f"cover_{prompt[:15]}", ".mp3")
+        wp = await _download_and_save(cover_result["audio_url"], fname)
+        cover_result["workspace_path"] = wp
+    else:
+        cover_result["workspace_path"] = ""
+
+    return cover_result
 
 
 # ─── 辅助工具 ─────────────────────────────────────────────────────────────────
@@ -403,3 +477,32 @@ def abc_to_audio_prompt(abc: str, style_hint: str = "") -> dict:
         "bpm":    bpm,
         "meter":  meter,
     }
+
+
+# ─── 通用落盘工具 ──────────────────────────────────────────────────────────────
+
+@tool(group="audio")
+async def save_audio_from_url(
+    audio_url: str,
+    filename: str = "",
+) -> dict:
+    """将远程音频 URL 下载并保存到当前项目工作区（audio/ 子目录）。
+    用于将 MiniMax / Suno 返回的临时链接永久保存，防止 24h 后失效。
+    audio_url: 音频文件的公开 HTTP(S) URL
+    filename: 保存的文件名（留空则自动生成，格式 music_YYYYMMDD_HHMMSS.mp3）
+    返回: {"workspace_path": str, "filename": str, "success": bool, "error": str}
+    """
+    if not audio_url:
+        return {"workspace_path": "", "filename": "", "success": False, "error": "audio_url 不能为空"}
+
+    fname = filename or _safe_filename("music", ".mp3")
+    # 确保扩展名
+    if "." not in fname:
+        fname += ".mp3"
+
+    wp = await _download_and_save(audio_url, fname)
+    if wp:
+        return {"workspace_path": wp, "filename": Path(wp).name, "success": True, "error": ""}
+    else:
+        return {"workspace_path": "", "filename": "", "success": False,
+                "error": "下载失败，请检查 URL 是否有效或 session 上下文是否已注入"}

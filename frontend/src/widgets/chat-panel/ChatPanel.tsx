@@ -25,7 +25,11 @@ import { useRouter } from 'next/navigation'
 import { useChatStore } from '@/features/chat/store/chat.store'
 import { useScoreStore } from '@/entities/session/store'
 import { useWorkspaceStore } from '@/features/workspace/store/workspace.store'
-import { listModels, setActiveModel, type ModelItem } from '@/shared/lib/api'
+import {
+  listModels, setActiveModel, setSessionRole, type ModelItem,
+  subscribeToSession, getSessionMessages, getSessionTodos,
+} from '@/shared/lib/api'
+import type { ToolCall } from '@/features/chat/types/chat.types'
 import { useBackendHealth, HEALTH_VISUAL } from '@/shared/hooks/useBackendHealth'
 import { ChatMessageList, StreamingAssistantCard } from './ChatMessageList'
 import { TodoListCard } from './TodoListCard'
@@ -38,6 +42,7 @@ import { RoleSwitcher, RoleBadge } from '@/widgets/role-switcher'
 import type { RoleMeta } from '@/widgets/role-switcher'
 import { ConfirmDialog } from '@/shared/components/ConfirmDialog'
 import { getDomainMeta, getRoleHints } from '@/shared/constants/domain'
+import { PipelineTimelineButton, PipelineTimeline } from '@/widgets/pipeline-status/PipelineTimeline'
 
 const STICK_SLOP_PX = 80
 
@@ -94,6 +99,140 @@ export function ChatPanel() {
       .then(({ models: list, active }) => { setModels(list); setActiveModelId(active) })
       .catch(() => {})
   }, [])
+
+  // ── Session 切换：原子初始化（下沉自 page.tsx，实现无刷新切换）────────────────
+  // 监听 activeSessionId 变化，只重载消息区域，其他组件（文件树/预览/顶栏）完全不感知
+  const unsubRef = useRef<(() => void) | null>(null)
+  const { setSessionId, handleSSEEvent: scoreHandleSSE, reset: resetScore } = useScoreStore()
+  const { handleSSEEvent: chatHandleSSE, setTodos, restoreRoleFromSession } = useChatStore(
+    (s) => ({
+      handleSSEEvent:         s.handleSSEEvent,
+      setTodos:               s.setTodos,
+      restoreRoleFromSession: s.restoreRoleFromSession,
+    })
+  )
+  const { restoreFromSessionId } = useWorkspaceStore()
+
+  useEffect(() => {
+    if (!activeSessionId) return
+
+    // 1. 断开旧 SSE
+    unsubRef.current?.()
+    unsubRef.current = null
+
+    // 2. 原子清空（顺序：先 score，再 chat runtime，再 messages）
+    resetScore()
+    resetRuntime()
+    useChatStore.setState({ messages: [], todos: [], todoSummary: '', todoDomain: '', _roleRestored: false })
+
+    // 3. 写入 sessionId（scoreStore 依赖此值）
+    setSessionId(activeSessionId)
+
+    // 4. 补全 workspaceId（本地有则同步，无则异步拉取）
+    void restoreFromSessionId(activeSessionId)
+
+    // 5. 恢复角色
+    restoreRoleFromSession(activeSessionId)
+
+    // 6. 立即建立 SSE（不等历史加载，避免事件丢失）
+    unsubRef.current = subscribeToSession(activeSessionId, (event) => {
+      scoreHandleSSE(event)
+      chatHandleSSE(event)
+    })
+
+    // 7. 并行拉取历史消息 + TODO
+    let cancelled = false
+    ;(async () => {
+      try {
+        const [msgResult, todoResult] = await Promise.allSettled([
+          getSessionMessages(activeSessionId),
+          getSessionTodos(activeSessionId),
+        ])
+        if (cancelled) return
+
+        if (msgResult.status === 'fulfilled' && msgResult.value.messages?.length > 0) {
+          const rawMsgs = msgResult.value.messages
+
+          // ── 构建 tool message 索引（供 assistant 关联）──────────────────────
+          // 后端 role=tool 消息需要单独保留，供 ChatMessageList 渲染工具结果卡片
+          const chatMsgs = rawMsgs
+            .filter((m) => m.role === 'user' || m.role === 'assistant' || m.role === 'tool')
+            // RENDER-3: tool 消息必须有 tool_call_id 才能关联工具卡片；空 id 的孤立 tool 消息跳过
+            // RENDER-4: assistant 消息允许 content 为空（纯工具调用轮次），但必须有 tool_calls
+            .filter((m) => {
+              if (m.role === 'tool') return !!(m.tool_call_id?.trim())
+              if (m.role === 'assistant') return !!(m.content?.trim()) || !!(m.tool_calls)
+              return !!(m.content?.trim()) // user
+            })
+            .map((m) => {
+              if (m.role === 'tool') {
+                return {
+                  id:           m.id,
+                  role:         'tool' as const,
+                  content:      m.content ?? '',
+                  tool_call_id: m.tool_call_id ?? '',
+                  name:         m.tool_name ?? '',
+                  createdAt:    m.created_at,
+                }
+              }
+              if (m.role === 'assistant') {
+                // RENDER-2: tool_calls 后端存储为 JSON 字符串，解析后断言为 ToolCall[]
+                // 类型断言确保 tc.function.name 等字段访问不报 TypeScript 错误
+                let toolCalls: ToolCall[] | undefined
+                if (m.tool_calls) {
+                  if (typeof m.tool_calls === 'string') {
+                    try { toolCalls = JSON.parse(m.tool_calls) as ToolCall[] } catch { toolCalls = undefined }
+                  } else if (Array.isArray(m.tool_calls)) {
+                    toolCalls = m.tool_calls as ToolCall[]
+                  }
+                }
+                return {
+                  id:         m.id,
+                  role:       'assistant' as const,
+                  content:    m.content ?? '',
+                  createdAt:  m.created_at,
+                  kind:       'turn' as const,
+                  ...(toolCalls?.length ? { tool_calls: toolCalls } : {}),
+                  ...(m.reasoning ? { reasoning_content: m.reasoning } : {}),
+                }
+              }
+              // user
+              return {
+                id:        m.id,
+                role:      'user' as const,
+                content:   m.content ?? '',
+                createdAt: m.created_at,
+              }
+            })
+          if (chatMsgs.length > 0 && !cancelled) {
+            // RENDER-1: 用 setMessages() 而非直接 setState，触发合并去重逻辑，
+            // 防止 HTTP 覆盖 SSE replay 已追加的消息（竞态场景）
+            useChatStore.getState().setMessages(chatMsgs)
+          }
+        }
+
+        if (todoResult.status === 'fulfilled' && todoResult.value.todos?.length > 0) {
+          const rawTodos = todoResult.value.todos
+          const todoItems = rawTodos.map((t) => ({
+            id:     t.id,
+            title:  t.title,
+            detail: t.detail,
+            status: (t.status as 'pending' | 'running' | 'done' | 'failed' | 'skipped') ?? 'done',
+          }))
+          if (!cancelled) setTodos(todoItems, rawTodos[0]?.summary ?? '', rawTodos[0]?.domain ?? '')
+        }
+      } catch (err) {
+        if (!cancelled) console.warn('[ChatPanel] 历史恢复失败:', err)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      unsubRef.current?.()
+      unsubRef.current = null
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSessionId])
 
   const handleSelectModel = useCallback(async (id: string) => {
     setActiveModelId(id)
@@ -163,7 +302,19 @@ export function ChatPanel() {
     try {
       const sess = await createSession(activeWorkspaceId, '新对话', resolvedProjectId || undefined)
       const pid  = resolvedProjectId || useWorkspaceStore.getState().activeProject()?.id || ''
-      router.push(`/pro/${pid}/${sess.id}`)
+      // 继承当前角色：新建会话自动沿用当前专家，无需手动切换
+      const currentRoleId = useChatStore.getState().activeRoleId
+      if (currentRoleId && currentRoleId !== 'abc_expert') {
+        try {
+          await setSessionRole(sess.id, currentRoleId)
+        } catch {
+          // 静默失败：角色继承失败不影响新建会话主流程
+        }
+      }
+      // 同项目内新建话题：用 replace 而非 push，避免产生多余浏览器历史
+      // 且 replace 在 Next.js App Router 中不会触发整页重挂载（仅更新 params），
+      // 从而避免 page.tsx 的 setActiveProjectId effect 重跑导致文件树刷新
+      router.replace(`/pro/${pid}/${sess.id}`)
     } catch {}
   }, [activeWorkspaceId, resolvedProjectId, createSession, router])
 
@@ -189,7 +340,13 @@ export function ChatPanel() {
     if (foundWsId) setActiveWorkspaceId(foundWsId)
     setActiveSessionId(id)
     const pid = foundProjId || resolvedProjectId || ''
-    router.push(`/pro/${pid}/${id}`)
+    // 同项目内切换 session 用 replace 而非 push，避免堆积浏览器历史（Back 键行为异常）
+    const isSameProject = !foundProjId || foundProjId === resolvedProjectId
+    if (isSameProject) {
+      router.replace(`/pro/${pid}/${id}`)
+    } else {
+      router.push(`/pro/${pid}/${id}`)
+    }
   }, [activeSessionId, setActiveWorkspaceId, setActiveSessionId, router, resolvedProjectId])
 
   const handleConfirmDelete = useCallback(async () => {
@@ -241,8 +398,9 @@ export function ChatPanel() {
           topTodoCount={topTodoCount}
         />
 
-        {/* 右侧：后端健康 + 清空按钮 */}
+        {/* 右侧：链路审计 + 后端健康 + 清空按钮 */}
         <div className="flex items-center gap-2 ml-auto shrink-0">
+          {sessionId && <PipelineTimelineButton sessionId={sessionId} />}
           {HEALTH_VISUAL[backendHealth.status].show && (
             <span
               title={HEALTH_VISUAL[backendHealth.status].tip}
@@ -266,6 +424,9 @@ export function ChatPanel() {
           )}
         </div>
       </div>
+
+      {/* ── 工具调用时间线面板（审计链路，Phase 1）── */}
+      {sessionId && <PipelineTimeline sessionId={sessionId} />}
 
       {/* ── TODO 规划卡片 ── */}
       {hasTodos && (

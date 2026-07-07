@@ -135,21 +135,31 @@ class VoiceCloneAgent:
             "message":     summary,
             "provider":    provider,
             "abc_updated": False,
+            "_persisted":  result.get("_persisted", False),  # 透传 ReactExecutor 落库标记，防 service.py 重复写入
             **result.get("extra", {}),
         }
 
     # ── 内部方法 ──────────────────────────────────────────────────────
 
     async def _check_sovits_online(self) -> bool:
-        """快速检查 GPT-SoVITS 服务是否在线（超时 3 秒）。"""
+        """快速检查 GPT-SoVITS 服务是否在线（超时 3 秒）。
+        用 POST /tts 发不完整参数探测：返回 4xx = 服务在线（参数错误但服务正常），
+        5xx 或连接失败 = 服务异常。不能用 GET / 因为 GPT-SoVITS 返回 404。
+        """
         try:
             from app.config import config as _cfg
-            base_url = getattr(_cfg, "SOVITS_BASE_URL", "")
+            import os as _os
+            base_url = _os.getenv("SOVITS_BASE_URL") or getattr(_cfg, "SOVITS_BASE_URL", "")
             if not base_url:
                 return False
             import httpx
             async with httpx.AsyncClient(timeout=3) as client:
-                resp = await client.get(base_url.rstrip("/") + "/")
+                resp = await client.post(
+                    base_url.rstrip("/") + "/tts",
+                    json={"text": "ping", "text_lang": "zh"},
+                    headers={"Content-Type": "application/json"},
+                )
+                # 2xx / 4xx 均视为在线（4xx = 参数不全但服务正常）
                 return resp.status_code < 500
         except Exception:
             return False

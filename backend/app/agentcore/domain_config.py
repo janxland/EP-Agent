@@ -88,9 +88,10 @@ DOMAIN_CONFIG: dict[str, DomainMeta] = {
         label="MiniMax音色",
         icon="🎤",
         description=(
-            "MiniMax 云端音色克隆（无本地 GPT-SoVITS 时的降级路径）。\n"
-            "⚠️ 若用户明确提到「GPT-SoVITS」/「SoVITS」/「本地克隆」，优先路由到 sovits 域。\n"
-            "关键词：「MiniMax 克隆」/「云端音色」/「查看已克隆音色列表」"
+            "MiniMax 云端音色克隆（用户明确指定 MiniMax，或 GPT-SoVITS 不可用时的路径）。\n"
+            "⚠️ 用户说「用 MiniMax」/「MiniMax 克隆」/「用云端克隆」→ 必须路由到 voice 域，不得路由到 sovits！\n"
+            "⚠️ 若用户明确提到「GPT-SoVITS」/「SoVITS」/「本地克隆」→ 路由到 sovits 域。\n"
+            "关键词：「MiniMax 克隆」/「用 MiniMax」/「云端音色」/「查看已克隆音色列表」"
         ),
         todo_template="分析音色需求 → MiniMax 克隆/合成音频",
         agent_class="AudioAgent",
@@ -107,9 +108,10 @@ DOMAIN_CONFIG: dict[str, DomainMeta] = {
             "关键词：「克隆声音」/「用我的声音」/「音色克隆」/「语音合成」/\n"
             "        「TTS」/「文字转语音」/「合成语音」/「声音克隆」/\n"
             "        「GPT-SoVITS」/「SoVITS」/「查看音色模型」\n"
-            "附件含 .wav/.mp3/.m4a 且用户提到「克隆」/「声音」时优先路由到此域"
+            "附件含 .wav/.mp3/.m4a 且用户提到「克隆」/「声音」时优先路由到此域\n"
+            "⚠️ 用户明确说「用 MiniMax」时不路由到此域，应路由到 voice 域"
         ),
-        todo_template="检查服务状态 → 克隆/合成音色 → 保存音频文件",
+        todo_template="查询工作区音频 → 克隆/合成音色 → 保存音频文件",
         agent_class="VoiceCloneAgent",
         tool_groups=["sovits"],
     ),

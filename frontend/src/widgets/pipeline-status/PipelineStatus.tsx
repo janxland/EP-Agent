@@ -10,9 +10,17 @@ const TOOL_LABELS: Record<string, string> = {
   change_style:            '风格转换',
   add_ornament:            '添加装饰音',
   analyze_abc:             '分析谱子',
+  validate_abc:            '验证 ABC 音域',
   get_abc_header:          '读取 Header',
   abc_to_sky_json:         '生成 Sky JSON',
+  abc_to_midi:             '生成 MIDI',
   abc_to_midi_b64:         '生成 MIDI',
+  // workspace 分组
+  list_workspace_files:    '列出工作区文件',
+  read_workspace_files:    '批量读取文件',
+  read_workspace_file:     '读取文件',
+  write_workspace_file:    '写入文件',
+  edit_workspace_file:     '编辑文件',
   // audio 分组（audio_tools.py）
   generate_audio_suno:     'Suno 生成音乐',
   get_suno_job_status:     '查询 Suno 任务',
@@ -20,15 +28,38 @@ const TOOL_LABELS: Record<string, string> = {
   generate_audio_minimax:  'MiniMax 生成音乐',
   generate_cover_minimax:  'MiniMax 翻唱',
   abc_to_audio_prompt:     '提取音频 Prompt',
-  // audio 分组（audio_evolve_tools.py）
   evolve_audio_prompt:     '进化音频 Prompt',
   diff_audio_params:       '对比生成参数',
-  // audio 分组（voice_clone_tools.py）
   upload_voice_sample:     '上传音色样本',
   upload_prompt_audio:     '上传增强样本',
   clone_voice_minimax:     'MiniMax 克隆音色',
   list_cloned_voices:      '查询已克隆音色',
   synthesize_speech_minimax: '克隆音色合成语音',
+}
+
+/**
+ * 一键导出当前 session 的审计链路 JSON
+ * 调用后端 /api/sessions/{session_id}/traces/export
+ */
+async function exportTraceJson(sessionId: string) {
+  if (!sessionId) return
+  try {
+    const res = await fetch(`/api/sessions/${sessionId}/traces/export?limit=10`)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const blob = await res.blob()
+    const url  = URL.createObjectURL(blob)
+    const a    = document.createElement('a')
+    const ts   = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    a.href     = url
+    a.download = `trace_${sessionId.slice(0, 8)}_${ts}.json`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    console.error('[exportTraceJson]', e)
+    alert('导出失败，请检查后端连接')
+  }
 }
 
 /**
@@ -110,9 +141,10 @@ function LogItem({ log }: { log: PipelineLog }) {
 /**
  * PipelineStatus - Pipeline 执行进度展示
  * 实时显示 Agent 工具调用卡片 + 步骤日志
+ * 右上角支持一键导出审计链路 JSON
  */
 export function PipelineStatus() {
-  const { pipelineLogs, streamingMessage, pipelineState } = useScoreStore()
+  const { pipelineLogs, streamingMessage, pipelineState, sessionId } = useScoreStore()
 
   if (pipelineLogs.length === 0 && !streamingMessage) {
     return (
@@ -123,27 +155,49 @@ export function PipelineStatus() {
   }
 
   return (
-    <div className="px-4 py-3 space-y-1.5 max-h-64 overflow-y-auto">
-      {pipelineState === 'running' && (
-        <div className="flex items-center gap-2 text-xs text-orange-500 mb-2">
-          <span className="w-3 h-3 border-2 border-orange-400 border-t-transparent rounded-full animate-spin" />
-          <span>Agent 执行中...</span>
-        </div>
-      )}
+    <div className="flex flex-col">
+      {/* 顶栏：状态 + 导出按钮 */}
+      <div className="flex items-center justify-between px-4 pt-3 pb-1">
+        {pipelineState === 'running' ? (
+          <div className="flex items-center gap-2 text-xs text-orange-500">
+            <span className="w-3 h-3 border-2 border-orange-400 border-t-transparent rounded-full animate-spin" />
+            <span>Agent 执行中...</span>
+          </div>
+        ) : (
+          <span className="text-xs text-gray-400">执行日志</span>
+        )}
+        {/* 导出 JSON 按钮 */}
+        {sessionId && pipelineLogs.length > 0 && (
+          <button
+            onClick={() => exportTraceJson(sessionId)}
+            title="导出完整审计链路 JSON（含工具调用入参/出参）"
+            className="flex items-center gap-1 text-xs text-gray-400 hover:text-blue-500 hover:bg-blue-50 rounded px-2 py-0.5 transition-colors"
+          >
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+            导出 JSON
+          </button>
+        )}
+      </div>
 
-      {pipelineLogs.map((log) => (
-        <LogItem key={log.id} log={log} />
-      ))}
+      {/* 日志列表 */}
+      <div className="px-4 pb-3 space-y-1.5 max-h-64 overflow-y-auto">
+        {pipelineLogs.map((log) => (
+          <LogItem key={log.id} log={log} />
+        ))}
 
-      {streamingMessage && (
-        <div className="flex gap-2 text-xs text-gray-700">
-          <span className="shrink-0 w-4 text-center">💬</span>
-          <span className="leading-relaxed">
-            {streamingMessage}
-            <span className="inline-block w-1 h-3 bg-gray-400 ml-0.5 animate-pulse" />
-          </span>
-        </div>
-      )}
+        {streamingMessage && (
+          <div className="flex gap-2 text-xs text-gray-700">
+            <span className="shrink-0 w-4 text-center">💬</span>
+            <span className="leading-relaxed">
+              {streamingMessage}
+              <span className="inline-block w-1 h-3 bg-gray-400 ml-0.5 animate-pulse" />
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   )
 }
