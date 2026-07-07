@@ -607,9 +607,12 @@ export function WorkspaceSidebar() {
   const handleSelectSession = useCallback((sessionId: string, wsId: string) => {
     setActiveWorkspaceId(wsId)
     setActiveSessionId(sessionId)
-    // 找到 session 所属的 projId
-    const ws = useWorkspaceStore.getState().workspaces.find((w) => w.id === wsId)
-    const selProjId = ws?.projects?.find((p) => p.sessions?.some((s) => s.id === sessionId))?.id ?? ''
+    // 找到 session 所属的 projId（直接从已加载的 store 中查，不发网络请求）
+    const state = useWorkspaceStore.getState()
+    const ws = state.workspaces.find((w) => w.id === wsId)
+    const selProjId = ws?.projects?.find((p) => p.sessions?.some((s) => s.id === sessionId))?.id
+      ?? state.activeProjectId
+      ?? ''
     router.push(`/pro/${selProjId}/${sessionId}`)
   }, [router, setActiveWorkspaceId, setActiveSessionId])
 

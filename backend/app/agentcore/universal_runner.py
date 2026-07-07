@@ -50,30 +50,29 @@ async def _save_attachment_to_workspace(
     workspace_id: str,
     project_id: str = "",
 ) -> str:
-    """将 base64 附件保存到项目目录，返回项目内相对路径（MIDI→.sky/，其他→shared/）。"""
-    import base64 as _b64
-    from app.agentcore.tools.workspace_tools import _WS_ROOT
+    """
+    将 base64 附件保存到项目目录，返回项目内相对路径。
+    MIDI → .sky/{name}，其他二进制附件 → {name}（直接在项目根，无前缀）。
+    完全复用 workspace_tools.write_workspace_file(encoding='base64')。
+    """
+    from app.agentcore.tools.workspace_tools import write_workspace_file
 
     ext = Path(attachment_name).suffix.lower()
     is_midi = ext in (".mid", ".midi")
-    subdir = ".sky" if is_midi else "shared"
-
-    if project_id:
-        ws_dir = _WS_ROOT / workspace_id / "projects" / project_id / subdir
-    else:
-        ws_dir = _WS_ROOT / workspace_id / subdir
-    ws_dir.mkdir(parents=True, exist_ok=True)
-    dest = ws_dir / attachment_name
+    # MIDI 放 .sky/（谱子隔离区），其他文件直接放项目根（无任何前缀）
+    ws_path = f".sky/{attachment_name}" if is_midi else attachment_name
 
     # 去掉 data URI 前缀
     b64_clean = attachment_b64.split(",", 1)[1] if "," in attachment_b64 else attachment_b64
     try:
-        raw = _b64.b64decode(b64_clean)
-        dest.write_bytes(raw)
-    except Exception:
+        result = write_workspace_file(ws_path, b64_clean, encoding="base64")
+        if "error" in result:
+            _logger.warning("[save_attachment] 写入失败: %s", result["error"])
+            return ""
+    except Exception as e:
+        _logger.warning("[save_attachment] 异常: %s", e)
         return ""
 
-    ws_path = f"{subdir}/{attachment_name}"
     return ws_path
 
 
@@ -390,7 +389,32 @@ class UniversalChatRunner:
             h5_ctx = ctx.with_attachment_path(_att_ws_path)
             return await get_agent(domain)().run_with_ctx(h5_ctx)
 
-        # ── 注册表通用分发（create / audio / voice / sovits 等）─────────────
+        # ── sovits 域：先把音频附件落盘到项目目录，再分发 ──────────────────
+        # 与 h5 域同等待遇：attachment_b64 或 attachment_workspace_path 均需落盘，
+        # 否则 sovits_list_audio_files() 扫描磁盘找不到参考音频。
+        if domain == "sovits":
+            _sov_ws_path = attachment_workspace_path or ""
+            # 仅当 b64 有值且磁盘路径尚未确定时才落盘（避免重复写入）
+            if not _sov_ws_path and attachment_b64 and attachment_name:
+                _sov_ws_path = await _save_attachment_to_workspace(
+                    attachment_b64, attachment_name, workspace_id,
+                    ctx.extra.get("project_id", ""),
+                )
+                _logger.info(
+                    "[dispatch] sovits 附件已落盘: %s → %s",
+                    attachment_name, _sov_ws_path,
+                )
+            # 落盘成功后写入 session 重要记忆，供下一轮直接引用
+            if _sov_ws_path:
+                try:
+                    from app.agentcore.session_context import remember_workspace_file
+                    remember_workspace_file(session_id, _sov_ws_path, attachment_name)
+                except Exception:
+                    pass
+            sovits_ctx = ctx.with_attachment_path(_sov_ws_path)
+            return await get_agent("sovits")().run_with_ctx(sovits_ctx)
+
+        # ── 注册表通用分发（create / audio / voice 等）───────────────────────
         AgentCls = get_agent(domain)
         if AgentCls:
             return await AgentCls().run_with_ctx(ctx)

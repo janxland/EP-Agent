@@ -1,40 +1,23 @@
 """
-GPT-SoVITS 工具集 v2.0 — 音色克隆 + 语音合成（解耦重构版）
+GPT-SoVITS 工具集 v4.0 — 音色克隆 + 语音合成
 
-核心设计原则（防止 b64/二进制污染 LLM 对话层）：
-  ❌ 禁止：工具返回 audio_b64 给 LLM
-  ❌ 禁止：LLM 把 audio_b64 当参数在工具间传递
-  ✅ 正确：音频合成后立即落盘到项目 audio/ 目录，返回 workspace_path
-  ✅ 正确：参考音频通过 workspace_path 传递，b64 仅在底层内部解码，绝不上浮
-
-流程设计（文件路径驱动）：
-  1. 用户上传参考音频 → 前端保存到工作区 → 传 attachment_workspace_path
-  2. LLM 调用 sovits_tts_and_save(text, ref_audio_workspace_path, filename)
-     → 底层：读文件 → b64编码 → POST /tts → 收 bytes → 直接落盘
-     → 返回：{workspace_path, url_path, size_bytes}（无 audio_b64！）
-  3. LLM 拿到 workspace_path 即可播放/引用，无需感知二进制数据
+设计原则：
+  ✅ 路径解析：完全复用 workspace_tools._resolve_safe()，不自行拼接路径
+  ✅ 文件列表：完全复用 workspace_tools.list_workspace_files()，不自行 rglob
+  ✅ 文件写入：完全复用 workspace_tools.write_workspace_file(encoding="base64")
+  ✅ 无 proj_id：直接拒绝，不兜底
+  ✅ 绝对路径：_resolve_safe() 返回的 Path 已经是绝对路径，直接 str() 传给 GPT-SoVITS
 
 接入方式：
-  SOVITS_BASE_URL=http://localhost:9880   # GPT-SoVITS 服务地址
+  SOVITS_BASE_URL=http://localhost:9880
   SOVITS_API_KEY=（若服务需要鉴权，默认不需要）
-
-工具清单（v2.0）：
-  sovits_health_check       — 检查服务是否在线
-  sovits_tts_and_save       — TTS + 自动落盘（核心工具，替代旧 sovits_tts）
-  sovits_clone_and_save     — 零样本克隆 + 自动落盘（替代旧 sovits_clone_voice）
-  sovits_list_models        — 列出已部署的音色模型
-  sovits_set_model          — 切换 GPT/SoVITS 模型权重
-  sovits_list_audio_files   — 列出工作区 audio/ 目录的音频文件
-
-废弃（保留向后兼容但不暴露给 LLM）：
-  _sovits_tts_raw           — 内部调用，返回 bytes，不注册为工具
 """
 from __future__ import annotations
 
 import base64
+import json
 import uuid
 from pathlib import Path
-from typing import Optional
 
 import logging as _logging
 
@@ -43,17 +26,17 @@ from app.config import config
 
 _logger = _logging.getLogger("ep_agent.sovits")
 
+
 # ── 内部辅助 ─────────────────────────────────────────────────────────────────
 
+import os as _os
+
 def _base_url() -> str:
-    """动态读取 SOVITS_BASE_URL，支持运行时修改环境变量。"""
-    import os
-    url = os.getenv("SOVITS_BASE_URL") or getattr(config, "SOVITS_BASE_URL", "") or ""
+    url = _os.getenv("SOVITS_BASE_URL") or getattr(config, "SOVITS_BASE_URL", "") or ""
     return url.rstrip("/")
 
 def _api_key() -> str:
-    import os
-    return os.getenv("SOVITS_API_KEY") or getattr(config, "SOVITS_API_KEY", "") or ""
+    return _os.getenv("SOVITS_API_KEY") or getattr(config, "SOVITS_API_KEY", "") or ""
 
 def _headers() -> dict:
     h = {"Content-Type": "application/json"}
@@ -63,7 +46,7 @@ def _headers() -> dict:
     return h
 
 def _check() -> str | None:
-    """返回 None 表示服务已配置；返回错误字符串表示未配置。"""
+    """检查 SOVITS_BASE_URL 是否已配置，未配置时返回提示信息。"""
     if not _base_url():
         return (
             "GPT-SoVITS 服务未配置。"
@@ -72,75 +55,148 @@ def _check() -> str | None:
         )
     return None
 
-def _strip_dataurl(s: str) -> str:
-    """剥离 DataURL 前缀，返回纯 base64。"""
-    if s.startswith("data:") and ";base64," in s:
-        return s.split(";base64,", 1)[1]
-    return s
-
 def _safe_filename(name: str) -> str:
-    """将任意字符串转换为安全文件名（仅保留字母数字和 -_）。"""
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or f"audio_{uuid.uuid4().hex[:6]}"
 
-def _get_project_audio_dir() -> Path | None:
-    """通过 ContextVar 推断当前项目 audio/ 目录，不依赖 LLM 传参。"""
+
+def _use_multipart_mode() -> bool:
+    """
+    是否使用 multipart 上传模式（而非路径模式）。
+
+    优先级（从高到低）：
+    1. SOVITS_IN_DOCKER=true/false  — 最直观的配置，推荐使用
+       true  → multipart（GPT-SoVITS 跑在 Docker 容器里，宿主机路径对容器不可见）
+       false → 路径模式（GPT-SoVITS 直接跑在宿主机上）
+
+    2. SOVITS_USE_MULTIPART=true/false — 功能等价的别名，兼容旧配置
+
+    3. 自动检测（两者均未配置时）：
+       SOVITS_BASE_URL 不含 localhost/127.0.0.1 → multipart
+       否则 → 路径模式
+
+    典型配置（.env）：
+      # GPT-SoVITS 在 Docker 里（即使端口映射到 localhost 也必须设 true）
+      SOVITS_IN_DOCKER=true
+      SOVITS_BASE_URL=http://localhost:9880
+
+      # GPT-SoVITS 直接跑在宿主机
+      SOVITS_IN_DOCKER=false
+      SOVITS_BASE_URL=http://localhost:9880
+    """
+    # 1. SOVITS_IN_DOCKER 优先
+    in_docker = _os.getenv("SOVITS_IN_DOCKER", "").strip().lower()
+    if in_docker == "true":
+        return True
+    if in_docker == "false":
+        return False
+
+    # 2. SOVITS_USE_MULTIPART 兼容旧配置
+    use_mp = _os.getenv("SOVITS_USE_MULTIPART", "").strip().lower()
+    if use_mp == "true":
+        return True
+    if use_mp == "false":
+        return False
+
+    # 3. 自动检测：非本机地址时默认 multipart
+    url = _base_url()
+    is_local = "localhost" in url or "127.0.0.1" in url
+    return not is_local
+
+
+def _resolve_ref_audio(ref_audio_workspace_path: str) -> tuple[str | None, str | None]:
+    """
+    将 workspace_path 解析为服务器绝对路径（GPT-SoVITS ref_audio_path 必须是绝对路径）。
+    直接复用 workspace_tools._resolve_safe()，它已处理 proj_root 推断、路径安全校验。
+    返回 (绝对路径字符串, None) 或 (None, 错误信息)。
+    """
+    from app.agentcore.tools.workspace_tools import _resolve_safe, _get_project_root, list_workspace_files
+
+    # ── 诊断：先打印 proj_root，方便排查 ──────────────────────────────────────
+    proj_root = _get_project_root()
+    _logger.info("[sovits] _resolve_ref_audio 开始 | input=%r | proj_root=%s",
+                 ref_audio_workspace_path, proj_root)
+
+    if proj_root is None:
+        return None, "当前会话未绑定项目（proj_id 为空），无法操作工作区文件。请确认 session 已关联 project。"
+
     try:
-        from app.agentcore.session_context import get_current_project_root
-        root = get_current_project_root()
-        if root:
-            d = Path(root) / "audio"
-            d.mkdir(parents=True, exist_ok=True)
-            return d
-    except Exception:
-        pass
-    return None
+        target = _resolve_safe(ref_audio_workspace_path, proj_root)  # 传入 proj_root，不依赖 ContextVar 二次推断
+    except PermissionError as e:
+        _logger.error("[sovits] 路径越界: %s", e)
+        return None, str(e)
+    except Exception as e:
+        _logger.error("[sovits] 路径解析异常: %s", e)
+        return None, f"路径解析失败: {e}"
 
-def _save_audio_bytes(audio_bytes: bytes, filename: str, media_type: str) -> dict:
+    _logger.info("[sovits] 解析结果: input=%r -> abs=%s | exists=%s",
+                 ref_audio_workspace_path, target, target.exists())
+
+    if not target.exists() or not target.is_file():
+        # ── 兜底搜索：按文件名在整个项目内搜索（兼容 fix86 前后路径规则变更）──────
+        # 场景：用户 @ 引用的路径带有旧的 shared/ 前缀，但文件已被保存到项目根
+        audio_exts = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
+        filename = Path(ref_audio_workspace_path).name
+        fallback: Path | None = None
+        try:
+            for p in proj_root.rglob(filename):
+                if p.is_file() and p.suffix.lower() in audio_exts:
+                    fallback = p
+                    break  # 取第一个匹配
+        except Exception:
+            pass
+
+        if fallback is not None:
+            abs_path = str(fallback.resolve())
+            _logger.warning(
+                "[sovits] 原路径不存在，按文件名兜底找到: %r -> %r（原: %r）",
+                filename, abs_path, ref_audio_workspace_path,
+            )
+            return abs_path, None
+
+        # 兜底也找不到：列出可用音频辅助诊断
+        try:
+            entries = json.loads(list_workspace_files())
+            available = [e["path"] for e in entries if isinstance(e, dict)
+                         and Path(e.get("name", "")).suffix.lower() in audio_exts]
+        except Exception:
+            available = []
+        hint = f"项目内可用音频: {available}" if available else "项目目录内暂无音频文件"
+        _logger.error("[sovits] 文件不存在: abs=%s | proj_root=%s | %s", target, proj_root, hint)
+        return None, (
+            f"参考音频文件不存在: {ref_audio_workspace_path}\n"
+            f"  解析绝对路径: {target}\n"
+            f"  项目根目录: {proj_root}\n"
+            f"  {hint}\n"
+            f"请先调用 sovits_list_audio_files 查看真实路径，将 workspace_path 字段原值传入。"
+        )
+
+    abs_path = str(target.resolve())  # 强制 resolve() 得到真实绝对路径（消除符号链接）
+    _logger.info("[sovits] ✅ 参考音频绝对路径确认: %r -> %r",
+                 ref_audio_workspace_path, abs_path)
+    return abs_path, None
+
+
+def _save_audio(audio_bytes: bytes, output_workspace_path: str) -> dict:
     """
-    将音频字节流落盘到项目 audio/ 目录（底层公共函数，不暴露给 LLM）。
-    返回 {workspace_path, url_path, file_path, size_bytes, filename}
-    b64 数据不出现在返回值中。
+    将音频字节流落盘，完全复用 workspace_tools.write_workspace_file(encoding='base64')。
+    output_workspace_path 由调用方指定，不做任何目录假设。
     """
-    safe = _safe_filename(filename)
-    fname = f"{safe}.{media_type}" if not safe.endswith(f".{media_type}") else safe
-
-    # 优先写入项目 audio/ 目录
-    audio_dir = _get_project_audio_dir()
-    if audio_dir:
-        dest = audio_dir / fname
-        dest.write_bytes(audio_bytes)
-        ws_path = f"audio/{fname}"
-        _logger.info("[sovits] 音频已保存到项目目录: %s (%d bytes)", ws_path, len(audio_bytes))
-        return {
-            "workspace_path": ws_path,
-            "file_path":      str(dest),
-            "url_path":       f"/audio/{fname}",
-            "size_bytes":     len(audio_bytes),
-            "filename":       fname,
-            "media_type":     media_type,
-        }
-
-    # 降级：写入全局临时目录
-    import os
-    tmp_dir = Path(os.getenv("H5_OUTPUT_DIR", "/tmp/ep_agent_h5")).parent / "ep_agent_audio"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    dest = tmp_dir / fname
-    dest.write_bytes(audio_bytes)
-    _logger.warning("[sovits] project_root 未绑定，音频写入临时目录: %s", dest)
+    from app.agentcore.tools.workspace_tools import write_workspace_file
+    b64 = base64.b64encode(audio_bytes).decode("ascii")
+    result = write_workspace_file(output_workspace_path, b64, encoding="base64")
+    if "error" in result:
+        return result
+    _logger.info("[sovits] 音频已保存: %s (%d bytes)", output_workspace_path, len(audio_bytes))
     return {
-        "workspace_path": "",          # 无项目目录时留空
-        "file_path":      str(dest),
-        "url_path":       f"/audio/{fname}",
+        "workspace_path": output_workspace_path,
         "size_bytes":     len(audio_bytes),
-        "filename":       fname,
-        "media_type":     media_type,
-        "warning":        "project_id 未绑定，文件保存在临时目录，重启后可能丢失",
+        "filename":       Path(output_workspace_path).name,
     }
 
 
 async def _tts_raw(
     text: str,
-    ref_audio_bytes: bytes | None,
+    ref_audio_path: str | None,
     prompt_text: str,
     prompt_lang: str,
     text_lang: str,
@@ -148,79 +204,121 @@ async def _tts_raw(
     top_p: float,
     temperature: float,
     speed_factor: float,
-    how_to_cut: str,
+    text_split_method: str,
     media_type: str,
-    ref_audio_filename: str = "ref.wav",
 ) -> bytes:
     """
-    底层 TTS 调用，直接返回音频 bytes（不经过 LLM 层）。
+    底层 TTS 调用，返回音频 bytes。
 
-    GPT-SoVITS 官方 Docker API（/tts）接受两种调用方式：
-      1. 有参考音频（零样本克隆）：multipart/form-data，ref_audio 作为文件字段上传
-      2. 无参考音频（使用已加载模型默认音色）：JSON POST，无 ref_audio 字段
+    支持两种传参模式（自动选择）：
+    ① multipart 模式（默认，兼容 Docker/远程部署）：
+       EP-Agent 读取宿主机音频文件字节，通过 multipart/form-data 上传给 GPT-SoVITS。
+       GPT-SoVITS 只需接收数据，完全不依赖路径可见性。
+    ② 路径模式（SOVITS_USE_MULTIPART=false，仅同机部署时使用）：
+       传 ref_audio_path 绝对路径，GPT-SoVITS 直接从磁盘读取。
 
-    b64 编码仅在此函数内部完成，绝不传递给 LLM 层。
+    自动选择规则：
+      SOVITS_BASE_URL 含 localhost/127.0.0.1 → 路径模式
+      其他（Docker/远程）                    → multipart 模式
+      SOVITS_USE_MULTIPART=true/false        → 强制覆盖
     """
     import httpx
 
-    if ref_audio_bytes:
-        # ── 有参考音频：multipart/form-data 上传 ─────────────────────────────
-        # GPT-SoVITS /tts 接口参数（multipart）：
-        #   text, text_lang, ref_audio_path（文件字段）, prompt_text,
-        #   prompt_lang, top_k, top_p, temperature, speed_factor,
-        #   how_to_cut, media_type
-        # 注意：不含 Content-Type header（httpx 自动设置 multipart boundary）
-        h = {}
-        k = _api_key()
-        if k:
-            h["Authorization"] = f"Bearer {k}"
+    use_multipart = _use_multipart_mode()
 
-        files = {
-            "ref_audio_path": (ref_audio_filename, ref_audio_bytes, "audio/wav"),
-        }
-        data = {
-            "text":         text,
-            "text_lang":    text_lang,
-            "prompt_text":  prompt_text,
-            "prompt_lang":  prompt_lang,
-            "top_k":        str(top_k),
-            "top_p":        str(top_p),
-            "temperature":  str(temperature),
-            "speed_factor": str(speed_factor),
-            "how_to_cut":   how_to_cut,
-            "media_type":   media_type,
-        }
-        async with httpx.AsyncClient(timeout=120) as client:
+    # ── 公共文本参数（与 GPT-SoVITS /tts 接口字段名严格对齐）────────────────
+    # 参考：GPT_SOVITS_DOCKER_API.md §4.1
+    # multipart 模式下所有字段必须是字符串（form-data 规范）
+    # 路径模式下数值字段还原为 int/float（JSON 规范）
+    common_fields = {
+        "text":              text,
+        "text_lang":         text_lang,
+        "prompt_text":       prompt_text,
+        "prompt_lang":       prompt_lang,
+        "top_k":             str(top_k),
+        "top_p":             str(top_p),
+        "temperature":       str(temperature),
+        "speed_factor":      str(speed_factor),
+        "text_split_method": text_split_method,
+        "media_type":        media_type,
+        "batch_size":        "1",          # CPU 下建议 1（文档 §4.1）
+        "streaming_mode":    "false",      # 非流式，等待完整音频返回
+    }
+
+    _logger.info(
+        "[sovits] POST /tts | mode=%s | ref=%s | text=%r | lang=%s",
+        "multipart" if use_multipart else "path",
+        Path(ref_audio_path).name if ref_audio_path else "(无)",
+        text[:60], text_lang,
+    )
+
+    async with httpx.AsyncClient(timeout=120) as client:
+        auth_headers = {k: v for k, v in _headers().items() if k != "Content-Type"}
+
+        if use_multipart and ref_audio_path:
+            # ── multipart 模式：EP-Agent 读文件，HTTP 上传给 GPT-SoVITS ──────
+            # 完全绕开路径可见性问题，适用于 Docker / 远程部署
+            ref_path_obj = Path(ref_audio_path)
+            if not ref_path_obj.exists():
+                raise FileNotFoundError(
+                    f"参考音频文件不存在（宿主机路径）: {ref_audio_path}\n"
+                    f"请确认文件已正确上传到工作区。"
+                )
+            audio_bytes = ref_path_obj.read_bytes()
+            filename = ref_path_obj.name
+            mime = (
+                "audio/wav" if filename.endswith(".wav") else
+                "audio/mpeg" if filename.endswith(".mp3") else
+                "audio/ogg" if filename.endswith(".ogg") else
+                "audio/flac" if filename.endswith(".flac") else
+                "audio/x-m4a" if filename.endswith(".m4a") else
+                "audio/aac" if filename.endswith(".aac") else
+                "audio/opus" if filename.endswith(".opus") else
+                "audio/octet-stream"
+            )
+            # multipart: 文本字段 + 文件字段
+            files = {"audio_file": (filename, audio_bytes, mime)}
+            data  = common_fields  # 文本字段
+            _logger.info(
+                "[sovits] multipart 上传: %s (%d bytes, %s)",
+                filename, len(audio_bytes), mime,
+            )
             resp = await client.post(
                 f"{_base_url()}/tts",
-                files=files,
                 data=data,
-                headers=h,
+                files=files,
+                headers=auth_headers,
             )
-            resp.raise_for_status()
-            return resp.content
-    else:
-        # ── 无参考音频：JSON POST，使用服务默认已加载音色 ──────────────────────
-        payload: dict = {
-            "text":         text,
-            "text_lang":    text_lang,
-            "prompt_lang":  prompt_lang,
-            "prompt_text":  prompt_text,
-            "top_k":        top_k,
-            "top_p":        top_p,
-            "temperature":  temperature,
-            "speed_factor": speed_factor,
-            "how_to_cut":   how_to_cut,
-            "media_type":   media_type,
-        }
-        async with httpx.AsyncClient(timeout=120) as client:
+        else:
+            # ── 路径模式：传绝对路径，GPT-SoVITS 直接读取 ────────────────────
+            payload = {k: v for k, v in common_fields.items()}
+            # 还原数值类型（路径模式用 JSON，multipart 才需要字符串）
+            payload["top_k"]          = top_k
+            payload["top_p"]          = top_p
+            payload["temperature"]    = temperature
+            payload["speed_factor"]   = speed_factor
+            payload["batch_size"]     = 1      # int
+            payload["streaming_mode"] = False  # bool
+            if ref_audio_path:
+                payload["ref_audio_path"] = ref_audio_path
             resp = await client.post(
                 f"{_base_url()}/tts",
                 json=payload,
                 headers=_headers(),
             )
-            resp.raise_for_status()
-            return resp.content
+
+        if not resp.is_success:
+            try:
+                err_body = resp.text[:2000]
+            except Exception:
+                err_body = "(无法读取响应体)"
+            _logger.error("[sovits] /tts 返回 %d: %s", resp.status_code, err_body)
+            raise httpx.HTTPStatusError(
+                f"{resp.status_code} — GPT-SoVITS 错误: {err_body}",
+                request=resp.request,
+                response=resp,
+            )
+        return resp.content
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -229,7 +327,7 @@ async def _tts_raw(
 
 @tool(group="sovits")
 async def sovits_health_check() -> dict:
-    """检查 GPT-SoVITS 服务是否在线，返回服务状态。
+    """检查 GPT-SoVITS 服务是否在线。
     返回: {"online": bool, "url": str, "message": str}
     """
     err = _check()
@@ -238,19 +336,27 @@ async def sovits_health_check() -> dict:
 
     try:
         import httpx
+        # 用 POST /tts 做真实探测（GET / 返回 404 会被误判为在线）
+        # 故意传不完整参数，期望返回 400（参数错误）= 服务正常
         async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.get(_base_url() + "/")
+            resp = await client.post(
+                f"{_base_url()}/tts",
+                json={"text": "test", "text_lang": "zh"},
+                headers={"Content-Type": "application/json"},
+            )
+            # 2xx / 4xx 都说明服务在线（400=参数不全但服务正常，200=成功）
+            # 只有 5xx 或连接失败才是真正的服务异常
             online = resp.status_code < 500
-            return {
-                "online":  online,
-                "url":     _base_url(),
-                "message": f"服务在线 ({resp.status_code})" if online else f"服务异常 ({resp.status_code})",
-            }
+            if online:
+                msg = f"服务在线（HTTP {resp.status_code}）"
+            else:
+                msg = f"服务异常（HTTP {resp.status_code}），请检查 GPT-SoVITS 进程"
+            return {"online": online, "url": _base_url(), "message": msg}
     except Exception as e:
         return {
             "online":  False,
             "url":     _base_url(),
-            "message": f"连接失败: {e}。请确认 GPT-SoVITS 已启动（python webui.py）",
+            "message": f"连接失败: {e}。请确认 GPT-SoVITS 已启动（python webui.py 或 api_v2.py）",
         }
 
 
@@ -261,31 +367,35 @@ async def sovits_health_check() -> dict:
 @tool(group="sovits")
 async def sovits_tts_and_save(
     text: str,
+    ref_audio_workspace_path: str,
     filename: str = "",
-    ref_audio_workspace_path: str = "",
+    output_workspace_path: str = "",
     prompt_text: str = "",
     prompt_lang: str = "zh",
     text_lang: str = "zh",
     speed_factor: float = 1.0,
-    how_to_cut: str = "凑四句一切",
+    text_split_method: str = "cut5",
     media_type: str = "wav",
-    top_k: int = 5,
+    top_k: int = 15,
     top_p: float = 1.0,
     temperature: float = 1.0,
 ) -> dict:
-    """使用 GPT-SoVITS 将文本转为语音，并自动保存到项目 audio/ 目录。
-    ⚠️ 不返回 base64，只返回文件路径，避免二进制数据污染对话上下文。
+    """使用 GPT-SoVITS 将文本转为语音，自动保存到项目工作区。
+
+    ⚠️ ref_audio_workspace_path 为【必填】参数，GPT-SoVITS 强制要求参考音频，缺少此参数将报 ref_audio_path is required 错误。
+    调用前请先用 sovits_list_audio_files() 获取可用音频的 workspace_path，原样传入。
 
     text: 要合成的目标文本（支持中/英/日/韩/粤）
-    filename: 保存文件名（不含扩展名，默认自动生成）
-    ref_audio_workspace_path: 参考音频的工作区路径（如 audio/ref.wav），用于零样本克隆音色
+    ref_audio_workspace_path: 【必填】参考音频的工作区路径（由 sovits_list_audio_files 返回的 workspace_path 字段，原样传入，不加任何前缀）
+    filename: 输出文件名（不含扩展名，默认自动生成）
+    output_workspace_path: 输出文件的工作区路径（含扩展名）；留空则自动生成
     prompt_text: 参考音频对应的文字内容（提高克隆质量，可选）
     prompt_lang: 参考音频语言 zh/en/ja/ko/yue（默认 zh）
     text_lang: 目标文本语言 zh/en/ja/ko/yue（默认 zh）
     speed_factor: 语速倍率 0.5-2.0（默认 1.0）
-    how_to_cut: 文本切分 凑四句一切/按中文句号切/按英文句号切/按标点符号切
+    text_split_method: 文本切分方法 cut5/cut0/cut1/cut2/cut3/cut4（默认 cut5）
     media_type: 输出格式 wav/mp3/ogg（默认 wav）
-    返回: {"workspace_path": str, "url_path": str, "size_bytes": int, "filename": str}
+    返回: {"workspace_path": str, "size_bytes": int, "filename": str}
     """
     err = _check()
     if err:
@@ -294,28 +404,18 @@ async def sovits_tts_and_save(
     if not text.strip():
         return {"error": "text 不能为空"}
 
-    # 读取参考音频（通过工作区路径，不接受 b64 参数）
-    ref_bytes: bytes | None = None
-    if ref_audio_workspace_path:
-        try:
-            from app.agentcore.session_context import get_current_project_root
-            root = get_current_project_root()
-            if root:
-                ref_file = Path(root) / ref_audio_workspace_path
-                if ref_file.exists():
-                    ref_bytes = ref_file.read_bytes()
-                    _logger.info("[sovits] 读取参考音频: %s (%d bytes)", ref_audio_workspace_path, len(ref_bytes))
-                else:
-                    return {"error": f"参考音频文件不存在: {ref_audio_workspace_path}"}
-            else:
-                return {"error": "project_root 未绑定，无法读取参考音频文件"}
-        except Exception as e:
-            return {"error": f"读取参考音频失败: {e}"}
+    # 解析参考音频为绝对路径（必填，GPT-SoVITS 强制要求）
+    if not ref_audio_workspace_path or not ref_audio_workspace_path.strip():
+        return {"error": "ref_audio_workspace_path 为必填参数，请先调用 sovits_list_audio_files() 获取可用音频路径后传入"}
+    ref_abs_path, ref_err = _resolve_ref_audio(ref_audio_workspace_path)
+    if ref_err:
+        return {"error": ref_err}
 
+    # 调用 GPT-SoVITS
     try:
         audio_bytes = await _tts_raw(
             text=text,
-            ref_audio_bytes=ref_bytes,
+            ref_audio_path=ref_abs_path,
             prompt_text=prompt_text,
             prompt_lang=prompt_lang,
             text_lang=text_lang,
@@ -323,16 +423,23 @@ async def sovits_tts_and_save(
             top_p=top_p,
             temperature=temperature,
             speed_factor=speed_factor,
-            how_to_cut=how_to_cut,
+            text_split_method=text_split_method,
             media_type=media_type,
         )
     except Exception as e:
         return {"error": f"TTS 合成失败: {e}"}
 
-    fname = filename or f"tts_{uuid.uuid4().hex[:8]}"
-    result = _save_audio_bytes(audio_bytes, fname, media_type)
-    result["text_length"] = len(text)
-    result["provider"] = "sovits"
+    # 确定输出路径（无前缀，直接在项目根）
+    if not output_workspace_path:
+        fname = _safe_filename(filename or f"tts_{uuid.uuid4().hex[:8]}")
+        if not fname.endswith(f".{media_type}"):
+            fname = f"{fname}.{media_type}"
+        output_workspace_path = fname
+
+    result = _save_audio(audio_bytes, output_workspace_path)
+    if "error" not in result:
+        result["text_length"] = len(text)
+        result["provider"] = "sovits"
     return result
 
 
@@ -345,28 +452,29 @@ async def sovits_clone_and_save(
     target_text: str,
     ref_audio_workspace_path: str,
     filename: str = "",
+    output_workspace_path: str = "",
     reference_text: str = "",
     language: str = "zh",
     speed_factor: float = 1.0,
     media_type: str = "wav",
 ) -> dict:
-    """零样本音色克隆：用参考音频克隆音色，合成目标文本，自动保存到项目 audio/ 目录。
-    只需 3-10 秒清晰人声参考音频，无需训练即可克隆任意音色。
-    ⚠️ 参考音频通过工作区路径传递，不接受 base64 参数。
+    """零样本音色克隆：用参考音频克隆音色，合成目标文本，自动保存到项目工作区。
 
     target_text: 要用克隆音色朗读的文字
-    ref_audio_workspace_path: 参考音频的工作区路径（如 audio/ref.wav 或 shared/voice.mp3）
+    ref_audio_workspace_path: 参考音频的工作区路径（由 sovits_list_audio_files 返回的 workspace_path 字段，原样传入）
     filename: 输出文件名（不含扩展名，默认自动生成）
+    output_workspace_path: 输出文件的工作区路径（含扩展名）；留空则自动生成
     reference_text: 参考音频对应的文字（提高克隆质量，可选）
     language: 语言 zh/en/ja/ko/yue（默认 zh）
     speed_factor: 语速倍率 0.5-2.0（默认 1.0）
     media_type: 输出格式 wav/mp3/ogg（默认 wav）
-    返回: {"workspace_path": str, "url_path": str, "size_bytes": int, "filename": str}
+    返回: {"workspace_path": str, "size_bytes": int, "filename": str}
     """
     return await sovits_tts_and_save(
         text=target_text,
         filename=filename or f"clone_{uuid.uuid4().hex[:8]}",
         ref_audio_workspace_path=ref_audio_workspace_path,
+        output_workspace_path=output_workspace_path,
         prompt_text=reference_text,
         prompt_lang=language,
         text_lang=language,
@@ -404,7 +512,6 @@ async def sovits_list_models() -> dict:
                     }
             except Exception:
                 pass
-
             return {
                 "gpt_models":    [],
                 "sovits_models": [],
@@ -427,7 +534,6 @@ async def sovits_set_model(
     sovits_model_path: str = "",
 ) -> dict:
     """切换 GPT-SoVITS 的 GPT 模型或 SoVITS 模型权重。
-    训练好新音色模型后调用此工具切换。
 
     gpt_model_path: GPT 模型文件路径（.ckpt），留空则不切换
     sovits_model_path: SoVITS 模型文件路径（.pth），留空则不切换
@@ -464,60 +570,39 @@ async def sovits_set_model(
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 工具 6：列出工作区音频文件
+# 工具 6：列出项目内所有音频文件
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @tool(group="sovits")
 def sovits_list_audio_files() -> dict:
-    """列出当前项目 audio/ 目录下的所有音频文件。
-    用于确认已保存的音频、选择参考音频路径。
-    返回: {"files": [{"name": str, "workspace_path": str, "size_bytes": int, "url_path": str}]}
+    """列出当前项目内所有音频文件，复用 list_workspace_files 基础工具，返回真实的工作区相对路径。
+    ⚠️ 将返回的 workspace_path 字段直接传给 ref_audio_workspace_path 参数，原样传入，不加任何前缀。
+    返回: {"files": [{"name": str, "workspace_path": str, "size_bytes": int}], "count": int}
     """
-    audio_dir = _get_project_audio_dir()
-    if not audio_dir:
-        return {
-            "files": [],
-            "message": "project_root 未绑定，无法列出音频文件",
-        }
+    from app.agentcore.tools.workspace_tools import list_workspace_files
 
-    audio_exts = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac"}
-    files = []
-    for f in sorted(audio_dir.iterdir()):
-        if f.is_file() and f.suffix.lower() in audio_exts:
-            files.append({
-                "name":           f.name,
-                "workspace_path": f"audio/{f.name}",
-                "url_path":       f"/audio/{f.name}",
-                "size_bytes":     f.stat().st_size,
-            })
-    return {
-        "files":   files,
-        "count":   len(files),
-        "dir":     str(audio_dir),
-    }
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 向后兼容：旧工具 sovits_save_audio（保留注册但标记废弃）
-# LLM 不应再调用此工具，改用 sovits_tts_and_save / sovits_clone_and_save
-# ═══════════════════════════════════════════════════════════════════════════════
-
-@tool(group="sovits")
-def sovits_save_audio(
-    audio_b64: str,
-    filename: str = "",
-    media_type: str = "wav",
-) -> dict:
-    """[已废弃，请改用 sovits_tts_and_save] 将音频 base64 保存到工作区。
-    ⚠️ 此工具要求传入 audio_b64，会导致大量 base64 数据流入 LLM 上下文，已废弃。
-    新工具 sovits_tts_and_save / sovits_clone_and_save 在合成后自动落盘，无需此工具。
-    """
-    if not audio_b64:
-        return {"error": "audio_b64 为空，请改用 sovits_tts_and_save 直接合成并保存"}
+    raw = list_workspace_files()
     try:
-        audio_bytes = base64.b64decode(_strip_dataurl(audio_b64))
-    except Exception as e:
-        return {"error": f"base64 解码失败: {e}"}
+        entries = json.loads(raw)
+    except Exception:
+        return {"files": [], "count": 0, "error": f"list_workspace_files 返回异常: {raw[:200]}"}
 
-    fname = filename or f"sovits_{uuid.uuid4().hex[:8]}"
-    return _save_audio_bytes(audio_bytes, fname, media_type)
+    if isinstance(entries, dict) and "error" in entries:
+        return {"files": [], "count": 0, "error": entries["error"]}
+
+    audio_exts = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
+    files = [
+        {
+            "name":           e["name"],
+            "workspace_path": e["path"],   # 已是相对于 proj_root 的真实路径，原样传入即可
+            "size_bytes":     e.get("size", 0),
+        }
+        for e in entries
+        if isinstance(e, dict) and Path(e.get("name", "")).suffix.lower() in audio_exts
+    ]
+
+    return {
+        "files": files,
+        "count": len(files),
+        "hint":  "将 workspace_path 字段的值直接传给 ref_audio_workspace_path 参数，不加任何前缀",
+    }

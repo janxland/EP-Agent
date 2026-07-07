@@ -56,8 +56,8 @@ _BLOCKED_EXTS = {".py", ".sh", ".bash", ".zsh", ".exe", ".bat", ".cmd",
                  ".ps1", ".rb", ".pl", ".php"}
 
 # 文件大小限制
-_MAX_TEXT_BYTES   = 2 * 1024 * 1024   # 2 MB
-_MAX_BINARY_BYTES = 10 * 1024 * 1024  # 10 MB
+_MAX_TEXT_BYTES   = 2 * 1024 * 1024    # 2 MB
+_MAX_BINARY_BYTES = 200 * 1024 * 1024  # 200 MB（音频/视频文件放行）
 
 # 可读取的文本扩展名
 _TEXT_EXTS = {
@@ -544,7 +544,7 @@ def run_write_tasks_in_parallel(tasks: list) -> dict:
 @tool(group="workspace")
 def delete_workspace_file(file_path: str) -> str:
     """删除项目内文件。
-    file_path: 相对路径（如 'shared/old.html'）
+    file_path: 相对路径（如 'old.html' 或 'h5/old.html'）
     返回删除结果描述
     """
     target = _resolve_safe(file_path)
@@ -580,7 +580,7 @@ def copy_workspace_file(src_path: str, dst_path: str) -> str:
 @tool(group="workspace")
 def rename_workspace_file(src_path: str, new_name: str) -> str:
     """重命名项目内文件（仅改名，保持在同一目录）。
-    src_path: 源文件相对路径（如 'shared/old_name.html'）
+    src_path: 源文件相对路径（如 'old_name.html' 或 'h5/old_name.html'）
     new_name: 新文件名（仅文件名部分，如 'new_name.html'，不含路径分隔符）
     返回重命名结果描述
     """
@@ -604,7 +604,7 @@ def rename_workspace_file(src_path: str, new_name: str) -> str:
 def move_workspace_file(src_path: str, dst_path: str) -> str:
     """移动项目内文件到新路径（跨目录移动，目标已存在则覆盖）。
     src_path: 源文件相对路径（如 'tmp/temp.html'）
-    dst_path: 目标文件相对路径（如 'shared/output.html'）
+    dst_path: 目标文件相对路径（如 'h5/output.html' 或 'output.html'）
     返回移动结果描述
     """
     import shutil

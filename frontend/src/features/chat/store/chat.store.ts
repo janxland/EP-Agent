@@ -18,6 +18,7 @@ import type {
   ToolCall,
 } from '../types/chat.types'
 import type { SSEEvent, ToolCallPayload, PipelineStepPayload } from '@/shared/types'
+import { abortSession } from '@/shared/lib/api'
 
 // ─── 流式累积状态（临时，不进 messages）──────────────────────────────────────
 
@@ -111,6 +112,12 @@ interface ChatStoreState {
 
   /** 角色切换欢迎语直接注入对话框（修复：原来用 window.dispatchEvent 但无监听者） */
   addGreetingMessage: (greeting: string, roleName: string, roleIcon: string) => void
+
+  /** 清空消息列表和运行时 TODO（保留角色状态） */
+  clearMessages: () => void
+
+  /** 主动中断当前正在运行的对话（调用后端 abort 接口） */
+  abortRun: (sessionId: string) => Promise<void>
 
   // ── SSE 统一入口（对接 EP-Agent 后端 SSE 格式）──
   handleSSEEvent: (event: SSEEvent) => void
@@ -324,18 +331,27 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       errorMessage: null,
       currentStep: null,
       streaming: emptyStream(),
-      // session 切换：清空 TODO 避免旧卡片残留，重置角色恢复标记
+      // session 切换：清空 TODO 避免旧卡片残留
+      // 注意：_roleRestored 不重置，角色状态跨对话持久化
       todos: [],
       todoSummary: '',
       todoDomain: '',
-      _roleRestored: false,
+    }),
+
+  clearMessages: () =>
+    set({
+      messages:    [],
+      todos:       [],
+      todoSummary: '',
+      todoDomain:  '',
     }),
 
   restoreRoleFromSession: async (sessionId) => {
     // 已恢复过就不重复 fetch
     if (get()._roleRestored) return
     try {
-      const res = await fetch(`/api/sessions/${sessionId}/role`)
+      const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? ''
+      const res = await fetch(`${BASE_URL}/api/sessions/${sessionId}/role`)
       if (!res.ok) return
       const data = await res.json()
       if (data.role_id) {
@@ -364,6 +380,40 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   setCurrentStep: (step) => set({ currentStep: step }),
 
   setTodos: (todos, summary, domain) => set({ todos, todoSummary: summary ?? '', todoDomain: domain ?? '' }),
+
+  abortRun: async (sessionId) => {
+    try {
+      await abortSession(sessionId)
+    } catch {
+      // 静默失败：即使请求失败也强制重置前端状态
+    }
+    // 无论请求是否成功，立即重置前端状态（不等 SSE run.aborted 事件）
+    set((s) => {
+      const { streaming } = s
+      const hasContent = streaming.content.trim().length > 0
+      const hasTools   = streaming.tool_calls.length > 0
+      const hasReason  = streaming.reasoning_content.trim().length > 0
+      // 将当前流式内容 commit 为已截断的消息（避免丢失已显示内容）
+      if (hasContent || hasTools || hasReason) {
+        const msg: ChatAssistantMessage = {
+          id: newMsgId(),
+          role: 'assistant',
+          content: streaming.content + (hasContent ? '\n\n> ⚠️ *已中断*' : ''),
+          reasoning_content: hasReason ? streaming.reasoning_content : undefined,
+          tool_calls: hasTools ? streaming.tool_calls : undefined,
+          createdAt: new Date().toISOString(),
+          kind: 'turn',
+        }
+        return {
+          messages: [...s.messages, msg],
+          streaming: emptyStream(),
+          status: 'idle' as const,
+          currentStep: null,
+        }
+      }
+      return { streaming: emptyStream(), status: 'idle' as const, currentStep: null }
+    })
+  },
 
   // ── SSE 事件统一处理 ───────────────────────────────────────────────────────
   //
@@ -584,11 +634,18 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
               'rename_workspace_file', 'copy_workspace_file',
               'upload_workspace_file', 'save_abc_score',
               'save_h5_file', 'create_workspace_dir',
+              // workspace_tools v2.0 实际注册名（fix70: 补全 react_executor._FILE_WRITE_TOOLS 中的所有工具）
+              'edit_workspace_file', 'move_workspace_file',
+              'run_write_tasks_in_parallel',
               // 新工具名（去 ID 化后）
               'write_file', 'append_file', 'delete_file',
               'copy_file', 'rename_file', 'move_file',
               'abc_to_midi', 'generate_h5_from_midi',
-              'generate_h5_from_abc', 'sovits_save_audio',
+              'generate_h5_from_abc',
+              // h5 工具（fix70: 补全 save_h5_output）
+              'save_h5_output',
+              // sovits v2.0 音频合成工具（合成后自动落盘，需刷新文件树）
+              'sovits_tts_and_save', 'sovits_clone_and_save', 'sovits_save_audio',
               'save_score_to_workspace',
             ])
             if (FILE_OP_TOOLS.has(p.tool)) {
@@ -698,6 +755,16 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       // 清空 messages + todos，让后端 replay 重新推送历史，避免重复累积。
       case 'connection.reconnecting': {
         set({ messages: [], todos: [], todoSummary: '', todoDomain: '' })
+        break
+      }
+
+      // ── 用户主动中断 ──────────────────────────────────────────────────────
+      case 'run.aborted': {
+        // 后端中断成功后推送此事件；前端 abortRun 已提前重置状态，此处幂等处理
+        set((s) => s.status === 'running'
+          ? { status: 'idle' as const, currentStep: null }
+          : {}
+        )
         break
       }
 

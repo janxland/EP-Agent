@@ -495,6 +495,13 @@ export async function getSessionTodos(sessionId: string): Promise<{ session_id: 
   return res.json()
 }
 
+// ─── Abort（中断对话）────────────────────────────────────────────────────────
+
+export async function abortSession(sessionId: string): Promise<void> {
+  await fetch(`${BASE_URL}/api/sessions/${sessionId}/abort`, { method: 'POST' })
+  // 静默失败：即使请求失败前端也会重置状态
+}
+
 // ─── Universal Chat（统一对话接口）──────────────────────────────────────────
 
 export interface UniversalChatRequest {

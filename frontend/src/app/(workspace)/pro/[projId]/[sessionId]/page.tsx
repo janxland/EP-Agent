@@ -130,17 +130,29 @@ export default function ProSessionPage() {
     setSessionId(sessionId)
     setActiveSessionId(sessionId)
     // projId 已在上方 effect 写入，此处 restoreFromSessionId 作为兜底（补全 wsId）
-    restoreFromSessionId(sessionId)
+    // 优化：本地已有工作区列表时直接同步查找，避免重复网络请求
+    void restoreFromSessionId(sessionId)
     restoreRoleFromSession(sessionId)
+
+    // SSE 立即订阅（不等历史加载完成），避免 setTimeout(0) 引入的事件丢失窗口
+    unsubRef.current = subscribeToSession(sessionId, (event) => {
+      handleSSEEvent(event)
+      chatHandleSSE(event)
+    })
 
     let cancelled = false
 
     const loadHistory = async () => {
       try {
-        const { messages: rawMsgs } = await getSessionMessages(sessionId)
+        // 历史消息和 TODO 并行加载，减少等待时间
+        const [msgResult, todoResult] = await Promise.allSettled([
+          getSessionMessages(sessionId),
+          getSessionTodos(sessionId),
+        ])
         if (cancelled) return
-        if (rawMsgs && rawMsgs.length > 0) {
-          const chatMsgs = rawMsgs
+
+        if (msgResult.status === 'fulfilled' && msgResult.value.messages?.length > 0) {
+          const chatMsgs = msgResult.value.messages
             .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content?.trim())
             .map((m) => ({
               id:        m.id,
@@ -154,9 +166,8 @@ export default function ProSessionPage() {
           }
         }
 
-        const { todos: rawTodos } = await getSessionTodos(sessionId)
-        if (cancelled) return
-        if (rawTodos && rawTodos.length > 0) {
+        if (todoResult.status === 'fulfilled' && todoResult.value.todos?.length > 0) {
+          const rawTodos = todoResult.value.todos
           const todoItems = rawTodos.map((t) => ({
             id:     t.id,
             title:  t.title,
@@ -167,16 +178,6 @@ export default function ProSessionPage() {
         }
       } catch (err) {
         if (!cancelled) console.warn('[EP-Agent] 历史恢复失败:', err)
-      }
-
-      if (!cancelled) {
-        setTimeout(() => {
-          if (cancelled) return
-          unsubRef.current = subscribeToSession(sessionId, (event) => {
-            handleSSEEvent(event)
-            chatHandleSSE(event)
-          })
-        }, 0)
       }
     }
 
