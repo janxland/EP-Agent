@@ -1,7 +1,7 @@
 import { fetchJson } from '@/shared/api/client'
 import type { JobRecord, JobStatus } from '@/shared/types/api'
 
-export type JobListResponse = { items: JobRecord[]; nextCursor?: string }
+export type JobListResponse = { items: JobRecord[]; nextCursor?: string; message?: string }
 
 export function listJobs(params?: { status?: JobStatus; cursor?: string }): Promise<JobListResponse> {
   const search = new URLSearchParams()

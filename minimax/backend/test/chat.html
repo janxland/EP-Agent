@@ -157,7 +157,7 @@ async function sendMessage() {
     hideThinking();
     const msgDiv = addMessage('assistant', '', true);
 
-    const resp = await fetch(`${API}/api/v1/text/chat`, {
+    const resp = await fetch(`${API}/v1/text/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

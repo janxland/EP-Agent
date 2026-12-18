@@ -55,7 +55,7 @@ NEXT_PUBLIC_MINIMAX_GATEWAY_URL=https://your-gateway.example.com
 | Image | `POST /v1/images/generations` |
 | Video | `POST /v1/videos/generations` |
 | Music | `POST /v1/music/generations` |
-| Files | `GET/POST /v1/files`，`DELETE /v1/files/:id` |
+| Files | `GET /v1/files`，`POST /v1/files/upload`，`DELETE /v1/files/:id` |
 | Jobs | `GET /v1/jobs`，`GET /v1/jobs/:id`，`POST /v1/jobs/:id/cancel` |
 
 响应可以是同步资源，也可以是 Job；前端不会将缺少的结果伪造成成功。

@@ -45,6 +45,7 @@
              border-radius:50%; animation:spin .8s linear infinite; }
   @keyframes spin { to{transform:rotate(360deg)} }
   .status { font-size:.85rem; color:#666; margin-top:8px; }
+  .error { color:#e74c3c; }
 </style>
 </head>
 <body>
@@ -54,13 +55,13 @@
 </div>
 <div class="container">
   <div class="tab-bar">
-    <button class="tab active" onclick="switchTab('generate',this)">生成音乐</button>
-    <button class="tab" onclick="switchTab('lyrics',this)">生成歌词</button>
-    <button class="tab" onclick="switchTab('cover',this)">音乐翻唱</button>
+    <button class="tab active" id="tabBtnGenerate" onclick="switchTab('generate')">生成音乐</button>
+    <button class="tab" id="tabBtnLyrics" onclick="switchTab('lyrics')">生成歌词</button>
+    <button class="tab" id="tabBtnCover" onclick="switchTab('cover')">音乐翻唱</button>
   </div>
 
   <!-- 音乐生成 -->
-  <div class="panel" id="tabGenerate">
+  <div class="panel" id="panelGenerate">
     <h2>🎼 音乐生成参数</h2>
     <div class="row">
       <div class="form-group">
@@ -95,11 +96,11 @@
   </div>
 
   <!-- 歌词生成 -->
-  <div class="panel" id="tabLyrics" style="display:none;">
+  <div class="panel" id="panelLyrics" style="display:none;">
     <h2>📝 歌词生成</h2>
     <div class="form-group">
       <label>模式</label>
-      <select id="lyricsMode">
+      <select id="lyricsMode" onchange="toggleEditLyrics()">
         <option value="write_full_song">完整创作</option>
         <option value="edit">编辑修改</option>
       </select>
@@ -116,13 +117,13 @@
       <label>现有歌词（编辑模式）</label>
       <textarea id="editLyrics" rows="5" placeholder="输入要编辑的歌词"></textarea>
     </div>
-    <button class="btn btn-primary" onclick="generateLyrics()">📝 生成歌词</button>
+    <button class="btn btn-primary" id="genLyricsBtn" onclick="generateLyrics()">📝 生成歌词</button>
     <div class="status" id="lyricsStatus"></div>
     <div id="lyricsResult"></div>
   </div>
 
   <!-- 音乐翻唱 -->
-  <div class="panel" id="tabCover" style="display:none;">
+  <div class="panel" id="panelCover" style="display:none;">
     <h2>🎤 音乐翻唱</h2>
     <p style="font-size:.85rem;color:#666;margin-bottom:12px;">上传一段音频或提供音频 URL，AI 将翻唱该歌曲。</p>
     <div class="form-group">
@@ -141,180 +142,279 @@
       <label>歌词（可选）</label>
       <textarea id="coverLyrics" rows="4" placeholder="输入翻唱歌词"></textarea>
     </div>
-    <button class="btn btn-primary" onclick="musicCover()">🎤 开始翻唱</button>
+    <button class="btn btn-primary" id="coverBtn" onclick="musicCover()">🎤 开始翻唱</button>
     <div class="status" id="coverStatus"></div>
     <div id="coverResult"></div>
   </div>
 </div>
 
 <script>
-const API = '';
+var API = '';
 
-function switchTab(tab, btn) {
-  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-  btn.classList.add('active');
-  document.getElementById('tabGenerate').style.display = tab === 'generate' ? 'block' : 'none';
-  document.getElementById('tabLyrics').style.display = tab === 'lyrics' ? 'block' : 'none';
-  document.getElementById('tabCover').style.display = tab === 'cover' ? 'block' : 'none';
+function switchTab(tab) {
+  document.getElementById('tabBtnGenerate').className = tab === 'generate' ? 'tab active' : 'tab';
+  document.getElementById('tabBtnLyrics').className = tab === 'lyrics' ? 'tab active' : 'tab';
+  document.getElementById('tabBtnCover').className = tab === 'cover' ? 'tab active' : 'tab';
+  document.getElementById('panelGenerate').style.display = tab === 'generate' ? 'block' : 'none';
+  document.getElementById('panelLyrics').style.display = tab === 'lyrics' ? 'block' : 'none';
+  document.getElementById('panelCover').style.display = tab === 'cover' ? 'block' : 'none';
 }
 
-document.getElementById('lyricsMode').onchange = function() {
-  document.getElementById('editLyricsGroup').style.display = this.value === 'edit' ? 'block' : 'none';
-};
+function toggleEditLyrics() {
+  var mode = document.getElementById('lyricsMode').value;
+  document.getElementById('editLyricsGroup').style.display = mode === 'edit' ? 'block' : 'none';
+}
+
+function getFileId(data) {
+  return data.file_id || (data.data && data.data.file_id);
+}
+
+function getTaskId(data) {
+  return data.task_id || data.id;
+}
+
+function showLoading(statusEl, message) {
+  statusEl.innerHTML = '<div class="loading"><div class="spinner"></div>' + message + '</div>';
+}
+
+function showError(statusEl, message) {
+  statusEl.innerHTML = '<span class="error">❌ ' + message + '</span>';
+}
+
+function showResult(resultDiv, audioId, statusEl, successMsg) {
+  var audioUrl = API + '/v1/media/' + audioId;
+  resultDiv.innerHTML = '<div class="result-card">' +
+    '<p><strong>✅ ' + successMsg + '</strong> (file_id: ' + audioId + ')</p>' +
+    '<audio controls src="' + audioUrl + '"></audio>' +
+    '<p style="font-size:.8rem;color:#666;margin-top:4px;">' +
+    '<a href="' + audioUrl + '" download>下载音频</a></p></div>';
+  statusEl.textContent = '✅ ' + successMsg + '！';
+}
 
 async function generateMusic() {
-  const btn = document.getElementById('genMusicBtn');
-  const status = document.getElementById('musicStatus');
-  const resultDiv = document.getElementById('musicResult');
+  var btn = document.getElementById('genMusicBtn');
+  var status = document.getElementById('musicStatus');
+  var resultDiv = document.getElementById('musicResult');
+
+  var prompt = document.getElementById('musicPrompt').value.trim();
+  var lyrics = document.getElementById('musicLyrics').value.trim();
+
+  if (!prompt && !lyrics) {
+    showError(status, '请提供 prompt（音乐描述）或 lyrics（歌词）至少一个');
+    return;
+  }
+
   btn.disabled = true;
-  status.innerHTML = '<div class="loading"><div class="spinner"></div>🎵 正在生成音乐...</div>';
+  showLoading(status, '🎵 正在生成音乐...');
   resultDiv.innerHTML = '';
 
-  const payload = {
-    model: document.getElementById('musicModel').value,
-    prompt: document.getElementById('musicPrompt').value.trim() || undefined,
-    lyrics: document.getElementById('musicLyrics').value.trim() || undefined,
-  };
-  const d = document.getElementById('duration').value;
-  if (d) payload.duration = parseInt(d);
+  var payload = { model: document.getElementById('musicModel').value };
+  if (prompt) payload.prompt = prompt;
+  if (lyrics) payload.lyrics = lyrics;
+
+  var d = document.getElementById('duration').value;
+  if (d) payload.duration = parseInt(d, 10);
 
   try {
-    const resp = await fetch(`${API}/api/v1/music/generations`, {
+    var resp = await fetch(API + '/v1/music/generations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(payload)
     });
-    const data = await resp.json();
-    const fileId = data.file_id || data.data?.file_id;
-    const taskId = data.task_id || data.id;
+
+    if (!resp.ok) {
+      var errData = await resp.json().catch(function() { return {}; });
+      throw new Error(errData.detail || '请求失败 (HTTP ' + resp.status + ')');
+    }
+
+    var data = await resp.json();
+    var fileId = getFileId(data);
+    var taskId = getTaskId(data);
+
     if (fileId) {
-      const audioUrl = `${API}/api/v1/media/${fileId}`;
-      resultDiv.innerHTML = `
-        <div class="result-card">
-          <p><strong>✅ 生成成功</strong> (file_id: ${fileId})</p>
-          <audio controls src="${audioUrl}"></audio>
-          <p style="font-size:.8rem;color:#666;margin-top:4px;">
-            <a href="${audioUrl}" download>下载音频</a>
-          </p>
-        </div>`;
-      status.textContent = '✅ 音乐生成完成！';
+      showResult(resultDiv, fileId, status, '音乐生成成功');
     } else if (taskId) {
-      status.textContent = `⏳ 任务 ${taskId} 已提交，正在轮询...`;
+      status.textContent = '⏳ 任务 ' + taskId + ' 已提交，正在轮询...';
       pollMusicTask(taskId, status, resultDiv);
     } else {
-      resultDiv.innerHTML = `<div class="result-card"><pre style="font-size:.8rem;">${JSON.stringify(data, null, 2)}</pre></div>`;
+      resultDiv.innerHTML = '<div class="result-card"><pre style="font-size:.8rem;">' + JSON.stringify(data, null, 2) + '</pre></div>';
       status.textContent = '⚠️ 未识别到 file_id/task_id';
     }
   } catch (err) {
-    status.textContent = '❌ ' + err.message;
+    showError(status, err.message);
   } finally {
     btn.disabled = false;
   }
 }
 
 async function pollMusicTask(taskId, status, resultDiv) {
-  for (let i = 0; i < 30; i++) {
-    await new Promise(r => setTimeout(r, 2000));
+  for (var i = 0; i < 30; i++) {
+    await new Promise(function(r) { setTimeout(r, 2000); });
     try {
-      const resp = await fetch(`${API}/api/v1/jobs/${taskId}`);
-      const data = await resp.json();
-      const fileId = data.file_id || data.data?.file_id;
+      var resp = await fetch(API + '/v1/jobs/' + taskId);
+      var data = await resp.json();
+      var fileId = getFileId(data);
       if (fileId) {
-        const audioUrl = `${API}/api/v1/media/${fileId}`;
-        resultDiv.innerHTML = `
-          <div class="result-card">
-            <p><strong>✅ 生成成功</strong> (file_id: ${fileId})</p>
-            <audio controls src="${audioUrl}"></audio>
-          </div>`;
-        status.textContent = '✅ 完成！';
+        showResult(resultDiv, fileId, status, '完成');
         return;
       }
-      const s = data.status || data.data?.status || '';
-      status.textContent = `⏳ 第 ${i+1} 次轮询... (${s})`;
+      var s = data.status || (data.data && data.data.status) || '';
+      status.textContent = '⏳ 第 ' + (i + 1) + ' 次轮询... (' + s + ')';
     } catch(e) {
-      status.textContent = `⏳ 第 ${i+1} 次轮询...`;
+      status.textContent = '⏳ 第 ' + (i + 1) + ' 次轮询...';
     }
   }
   status.textContent = '⏰ 轮询超时';
 }
 
 async function generateLyrics() {
-  const status = document.getElementById('lyricsStatus');
-  const resultDiv = document.getElementById('lyricsResult');
+  var btn = document.getElementById('genLyricsBtn');
+  var status = document.getElementById('lyricsStatus');
+  var resultDiv = document.getElementById('lyricsResult');
+
+  btn.disabled = true;
   status.textContent = '⏳ 生成歌词...';
   resultDiv.innerHTML = '';
+
+  var payload = {
+    mode: document.getElementById('lyricsMode').value,
+    prompt: document.getElementById('lyricsPrompt').value.trim() || undefined,
+    title: document.getElementById('lyricsTitle').value.trim() || undefined
+  };
+
+  if (payload.mode === 'edit') {
+    payload.lyrics = document.getElementById('editLyrics').value.trim() || undefined;
+  }
+
   try {
-    const payload = {
-      mode: document.getElementById('lyricsMode').value,
-      prompt: document.getElementById('lyricsPrompt').value.trim() || undefined,
-      title: document.getElementById('lyricsTitle').value.trim() || undefined,
-    };
-    if (payload.mode === 'edit') {
-      payload.lyrics = document.getElementById('editLyrics').value.trim() || undefined;
-    }
-    const resp = await fetch(`${API}/api/v1/music/lyrics`, {
+    var resp = await fetch(API + '/v1/music/lyrics', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(payload)
     });
-    const data = await resp.json();
-    const lyrics = data.lyrics || data.data?.lyrics || JSON.stringify(data, null, 2);
-    resultDiv.innerHTML = `<div class="result-card"><h3>${document.getElementById('lyricsTitle').value || '歌词'}</h3><div class="lyrics-box">${lyrics}</div></div>`;
+
+    if (!resp.ok) {
+      var errData = await resp.json().catch(function() { return {}; });
+      throw new Error(errData.detail || '请求失败 (HTTP ' + resp.status + ')');
+    }
+
+    var data = await resp.json();
+    var lyrics = data.lyrics || (data.data && data.data.lyrics) || JSON.stringify(data, null, 2);
+    var title = document.getElementById('lyricsTitle').value || '歌词';
+    resultDiv.innerHTML = '<div class="result-card"><h3>' + title + '</h3><div class="lyrics-box">' + lyrics + '</div></div>';
     status.textContent = '✅ 歌词生成完成！';
   } catch (err) {
-    status.textContent = '❌ ' + err.message;
+    showError(status, err.message);
+  } finally {
+    btn.disabled = false;
   }
 }
 
 async function musicCover() {
-  const status = document.getElementById('coverStatus');
-  const resultDiv = document.getElementById('coverResult');
+  var btn = document.getElementById('coverBtn');
+  var status = document.getElementById('coverStatus');
+  var resultDiv = document.getElementById('coverResult');
+
+  btn.disabled = true;
   status.textContent = '⏳ 处理翻唱...';
   resultDiv.innerHTML = '';
-  try {
-    const prompt = document.getElementById('coverPrompt').value.trim() || '翻唱这首歌';
-    const coverUrl = document.getElementById('coverUrl').value.trim();
-    const coverFile = document.getElementById('coverFile').files[0];
-    const lyrics = document.getElementById('coverLyrics').value.trim() || undefined;
 
-    let payload;
+  var prompt = document.getElementById('coverPrompt').value.trim();
+  var coverUrl = document.getElementById('coverUrl').value.trim();
+  var coverFile = document.getElementById('coverFile').files[0];
+  var lyrics = document.getElementById('coverLyrics').value.trim() || undefined;
+
+  if (!prompt && !lyrics) {
+    showError(status, '请提供翻唱风格描述或歌词');
+    btn.disabled = false;
+    return;
+  }
+
+  try {
+    var audioSource;
+
     if (coverUrl) {
-      payload = { model: 'music-cover', prompt, audio_url: coverUrl, lyrics };
+      audioSource = coverUrl;
     } else if (coverFile) {
-      // 上传文件
-      const formData = new FormData();
+      status.textContent = '⏳ 上传音频文件...';
+      var formData = new FormData();
       formData.append('file', coverFile);
       formData.append('purpose', 'general');
-      const uploadResp = await fetch(`${API}/api/v1/files/upload?purpose=general`, {
+
+      var uploadResp = await fetch(API + '/v1/files/upload?purpose=general', {
         method: 'POST',
-        body: formData,
+        body: formData
       });
-      const uploadData = await uploadResp.json();
-      const fileId = uploadData.file_id || uploadData.data?.file_id;
-      if (!fileId) throw new Error('文件上传失败');
-      // 预处理
-      const preResp = await fetch(`${API}/api/v1/request`, {
+
+      if (!uploadResp.ok) {
+        throw new Error('文件上传失败 (HTTP ' + uploadResp.status + ')');
+      }
+
+      var uploadData = await uploadResp.json();
+      var fileId = getFileId(uploadData);
+      if (!fileId) throw new Error('文件上传失败: ' + JSON.stringify(uploadData));
+
+      status.textContent = '⏳ 预处理音频...';
+      var preResp = await fetch(API + '/v1/music/cover-preprocess', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method:'POST', path:'/music_cover_preprocess', json:{ model:'music-cover', audio_url:`file://${fileId}` } }),
+        body: JSON.stringify({ audio_url: fileId })
       });
-      // 简化为直接使用上传的 file
-      payload = { model: 'music-cover', prompt, audio_url: fileId, lyrics };
+
+      if (!preResp.ok) {
+        audioSource = fileId;
+      } else {
+        var preData = await preResp.json();
+        var coverFeatureId = (preData.data && preData.data.cover_feature_id) || preData.cover_feature_id;
+        audioSource = coverFeatureId || fileId;
+      }
     } else {
-      status.textContent = '⚠️ 请提供音频 URL 或上传文件';
+      showError(status, '请提供音频 URL 或上传文件');
+      btn.disabled = false;
       return;
     }
 
-    const resp = await fetch(`${API}/api/v1/music/generations`, {
+    status.textContent = '⏳ 生成翻唱...';
+    var payload = {
+      model: 'music-cover',
+      prompt: prompt || undefined,
+      lyrics: lyrics
+    };
+
+    if (coverUrl) {
+      payload.audio_url = audioSource;
+    } else {
+      payload.cover_feature_id = audioSource;
+    }
+
+    var resp = await fetch(API + '/v1/music/generations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(payload)
     });
-    const data = await resp.json();
-    resultDiv.innerHTML = `<div class="result-card"><pre style="font-size:.8rem;">${JSON.stringify(data, null, 2)}</pre></div>`;
-    status.textContent = '✅ 翻唱请求已提交！';
+
+    if (!resp.ok) {
+      var errData = await resp.json().catch(function() { return {}; });
+      throw new Error(errData.detail || '请求失败 (HTTP ' + resp.status + ')');
+    }
+
+    var data = await resp.json();
+    var resultFileId = getFileId(data);
+    var taskId = getTaskId(data);
+
+    if (resultFileId) {
+      showResult(resultDiv, resultFileId, status, '翻唱成功');
+    } else if (taskId) {
+      status.textContent = '⏳ 任务 ' + taskId + ' 已提交，正在轮询...';
+      pollMusicTask(taskId, status, resultDiv);
+    } else {
+      resultDiv.innerHTML = '<div class="result-card"><pre style="font-size:.8rem;">' + JSON.stringify(data, null, 2) + '</pre></div>';
+      status.textContent = '⚠️ 翻唱请求已提交';
+    }
   } catch (err) {
-    status.textContent = '❌ ' + err.message;
+    showError(status, err.message);
+  } finally {
+    btn.disabled = false;
   }
 }
 </script>

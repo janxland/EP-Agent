@@ -1,0 +1,9 @@
+INFO:     Will watch for changes in these directories: ['/Users/Admin1/Desktop/project/janxland/EP-Agent/minimax/backend']
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     Started reloader process [16466] using StatReload
+🚀 启动 MiniMax API 后端于 http://0.0.0.0:8000
+📖 API 文档: http://localhost:8000/docs
+🧪 测试页:   http://localhost:8000
+INFO:     Started server process [16487]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.

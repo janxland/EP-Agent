@@ -58,18 +58,18 @@
 <body>
 <div class="header">
   <a href="/">← 返回</a>
-  <h1>🔊 TTS 语音合成</h1>
+  <h1>MiniMax TTS 语音合成</h1>
 </div>
 <div class="container">
   <div class="tab-bar">
     <button class="tab active" onclick="switchMode('standard',this)">标准合成</button>
-    <button class="tab" onclick="switchMode('streaming',this)">流式合成 🎯</button>
+    <button class="tab" onclick="switchMode('streaming',this)">流式合成</button>
     <button class="tab" onclick="switchMode('longtext',this)">长文本异步</button>
   </div>
 
   <!-- 标准/流式 TTS -->
   <div class="panel" id="modeStandard">
-    <h2>📝 TTS 参数</h2>
+    <h2>TTS 参数</h2>
     <div class="row">
       <div class="form-group">
         <label>模型</label>
@@ -116,9 +116,9 @@
     <label>文本内容</label>
     <textarea id="text" placeholder="输入要合成的文本...">你好，我是 MiniMax AI 语音助手，很高兴为您服务！</textarea>
     <div class="row" style="margin-top:12px;">
-      <button class="btn btn-primary" id="synthBtn" onclick="synthesize()">🎤 合成并播放</button>
+      <button class="btn btn-primary" id="synthBtn" onclick="synthesize()">合成并播放</button>
       <button class="btn btn-secondary" onclick="document.getElementById('audioPlayer').style.display='none'">清空</button>
-      <button class="btn btn-secondary" onclick="listVoices()">📋 查询音色</button>
+      <button class="btn btn-secondary" onclick="listVoices()">查询音色</button>
     </div>
     <div class="stream-indicator" id="streamIndicator">
       <div class="pulse"></div>
@@ -132,12 +132,12 @@
 
   <!-- 长文本 TTS -->
   <div class="panel" id="modeLongText" style="display:none;">
-    <h2>📄 长文本 TTS（异步）</h2>
+    <h2>长文本 TTS（异步）</h2>
     <div class="form-group">
       <label>文本内容</label>
       <textarea id="longText" rows="8" placeholder="输入长文本内容...">这是一段长文本测试。MiniMax 语音合成支持超长文本的异步合成，您可以提交任务后轮询获取结果。非常适合用于有声书、新闻播报等场景。</textarea>
     </div>
-    <button class="btn btn-primary" onclick="createLongText()">📤 提交长文本任务</button>
+    <button class="btn btn-primary" onclick="createLongText()">提交长文本任务</button>
     <div class="status" id="longTextStatus"></div>
     <div class="audio-player" id="longTextPlayer" style="display:none;">
       <audio id="longTextAudio" controls></audio>
@@ -146,210 +146,275 @@
 
   <!-- 音色列表 -->
   <div class="panel" id="voiceListPanel" style="display:none;">
-    <h2>📋 可用音色</h2>
+    <h2>可用音色</h2>
     <div id="voiceList" style="max-height:300px;overflow-y:auto;"></div>
   </div>
 </div>
 
 <script>
-const API = '';
+var API = '';
 
 function switchMode(mode, btn) {
-  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  var tabs = document.querySelectorAll('.tab');
+  for (var i = 0; i < tabs.length; i++) {
+    tabs[i].classList.remove('active');
+  }
   btn.classList.add('active');
-  document.getElementById('modeStandard').style.display = mode === 'standard' || mode === 'streaming' ? 'block' : 'none';
+  document.getElementById('modeStandard').style.display = (mode === 'standard' || mode === 'streaming') ? 'block' : 'none';
   document.getElementById('modeLongText').style.display = mode === 'longtext' ? 'block' : 'none';
   document.getElementById('voiceListPanel').style.display = 'none';
-  // 流式模式自动勾选流式
-  document.getElementById('synthBtn').textContent = mode === 'streaming' ? '🎤 流式合成并播放' : '🎤 合成并播放';
-  document.getElementById('synthBtn').dataset.mode = mode;
+  var synthBtn = document.getElementById('synthBtn');
+  if (mode === 'streaming') {
+    synthBtn.textContent = '流式合成并播放';
+  } else {
+    synthBtn.textContent = '合成并播放';
+  }
+  synthBtn.dataset.mode = mode;
 }
 
 // 默认标准模式
 document.getElementById('synthBtn').dataset.mode = 'standard';
 
-async function synthesize() {
-  const isStreaming = document.getElementById('synthBtn').dataset.mode === 'streaming';
-  const btn = document.getElementById('synthBtn');
-  const status = document.getElementById('status');
-  const player = document.getElementById('audioPlayer');
-  const audioEl = document.getElementById('audioEl');
-  const indicator = document.getElementById('streamIndicator');
+function synthesize() {
+  var isStreaming = document.getElementById('synthBtn').dataset.mode === 'streaming';
+  var btn = document.getElementById('synthBtn');
+  var status = document.getElementById('status');
+  var player = document.getElementById('audioPlayer');
+  var audioEl = document.getElementById('audioEl');
+  var indicator = document.getElementById('streamIndicator');
 
   btn.disabled = true;
-  status.textContent = isStreaming ? '⏳ 开始流式合成...' : '⏳ 正在合成...';
+  status.textContent = isStreaming ? '开始流式合成...' : '正在合成...';
   player.style.display = 'none';
 
-  const payload = {
+  var payload = {
     model: document.getElementById('model').value,
     text: document.getElementById('text').value.trim() || '你好',
     voice_id: document.getElementById('voiceId').value,
     speed: parseFloat(document.getElementById('speed').value),
     volume: parseFloat(document.getElementById('volume').value),
     format: document.getElementById('format').value,
-    sample_rate: parseInt(document.getElementById('sampleRate').value),
-    stream: isStreaming,
+    sample_rate: parseInt(document.getElementById('sampleRate').value, 10),
+    stream: isStreaming
   };
 
-  try {
+  function doSynthesize() {
     if (isStreaming) {
-      // ── 流式 TTS ──
+      // 流式 TTS
       indicator.classList.add('active');
-      status.textContent = '⏳ 流式接收音频块...';
+      status.textContent = '流式接收音频块...';
 
-      const resp = await fetch(`${API}/api/v1/speech/synthesize`, {
+      fetch(API + '/v1/speech/synthesize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      const audioChunks = [];
+        body: JSON.stringify(payload)
+      }).then(function(resp) {
+        var reader = resp.body.getReader();
+        var decoder = new TextDecoder();
+        var buffer = '';
+        var audioChunks = [];
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const data = line.slice(6).trim();
-          if (data === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(data);
-            if (parsed.audio) {
-              const binary = atob(parsed.audio);
-              const bytes = new Uint8Array(binary.length);
-              for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-              audioChunks.push(bytes);
-              status.textContent = `📦 已接收 ${(audioChunks.reduce((s,c)=>s+c.length,0)/1024).toFixed(1)} KB 音频`;
+        function processStream() {
+          reader.read().then(function(result) {
+            var done = result.done;
+            var value = result.value;
+            if (done) {
+              if (audioChunks.length > 0) {
+                var blob = new Blob(audioChunks, { type: 'audio/mpeg' });
+                var url = URL.createObjectURL(blob);
+                audioEl.src = url;
+                player.style.display = 'block';
+                audioEl.play();
+                var totalSize = 0;
+                for (var j = 0; j < audioChunks.length; j++) {
+                  totalSize += audioChunks[j].length;
+                }
+                status.textContent = '流式合成完成 (' + (blob.size / 1024).toFixed(1) + ' KB, ' + audioChunks.length + ' 个块)';
+              } else {
+                status.textContent = '未接收到音频数据';
+              }
+              indicator.classList.remove('active');
+              btn.disabled = false;
+              return;
             }
-          } catch(e) {}
+            buffer += decoder.decode(value, { stream: true });
+            var lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+            for (var k = 0; k < lines.length; k++) {
+              var line = lines[k];
+              if (!line.startsWith('data: ')) continue;
+              var data = line.slice(6).trim();
+              if (data === '[DONE]') continue;
+              try {
+                var parsed = JSON.parse(data);
+                if (parsed.audio) {
+                  var binary = atob(parsed.audio);
+                  var bytes = new Uint8Array(binary.length);
+                  for (var m = 0; m < binary.length; m++) {
+                    bytes[m] = binary.charCodeAt(m);
+                  }
+                  audioChunks.push(bytes);
+                  var totalSize = 0;
+                  for (var n = 0; n < audioChunks.length; n++) {
+                    totalSize += audioChunks[n].length;
+                  }
+                  status.textContent = '已接收 ' + (totalSize / 1024).toFixed(1) + ' KB 音频';
+                }
+              } catch (e) {}
+            }
+            processStream();
+          }).catch(function(err) {
+            status.textContent = '错误: ' + err.message;
+            indicator.classList.remove('active');
+            btn.disabled = false;
+          });
         }
-      }
-      if (audioChunks.length > 0) {
-        const blob = new Blob(audioChunks, { type: 'audio/mpeg' });
-        const url = URL.createObjectURL(blob);
+        processStream();
+      }).catch(function(err) {
+        status.textContent = '错误: ' + err.message;
+        indicator.classList.remove('active');
+        btn.disabled = false;
+      });
+    } else {
+      // 标准 TTS
+      fetch(API + '/v1/speech/synthesize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(function(resp) {
+        if (!resp.ok) {
+          resp.json().then(function(err) {
+            throw new Error(err.detail || 'HTTP ' + resp.status);
+          }).catch(function(e) {
+            status.textContent = '错误: ' + e.message;
+            btn.disabled = false;
+          });
+          return;
+        }
+        return resp.blob();
+      }).then(function(blob) {
+        if (!blob) return;
+        var url = URL.createObjectURL(blob);
         audioEl.src = url;
         player.style.display = 'block';
         audioEl.play();
-        status.textContent = `✅ 流式合成完成 (${(blob.size/1024).toFixed(1)} KB, ${audioChunks.length} 个块)`;
-      } else {
-        status.textContent = '⚠️ 未接收到音频数据';
-      }
-      indicator.classList.remove('active');
-    } else {
-      // ── 标准 TTS ──
-      const resp = await fetch(`${API}/api/v1/speech/synthesize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        status.textContent = '合成完成 (' + (blob.size / 1024).toFixed(1) + ' KB)';
+        btn.disabled = false;
+      }).catch(function(err) {
+        status.textContent = '错误: ' + err.message;
+        btn.disabled = false;
       });
-      if (!resp.ok) {
-        const err = await resp.json();
-        throw new Error(err.detail || `HTTP ${resp.status}`);
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      audioEl.src = url;
-      player.style.display = 'block';
-      audioEl.play();
-      status.textContent = `✅ 合成完成 (${(blob.size/1024).toFixed(1)} KB)`;
     }
-  } catch (err) {
-    status.textContent = '❌ 错误: ' + err.message;
-    indicator.classList.remove('active');
-  } finally {
-    btn.disabled = false;
   }
+
+  doSynthesize();
 }
 
-async function listVoices() {
-  const panel = document.getElementById('voiceListPanel');
-  const list = document.getElementById('voiceList');
+function listVoices() {
+  var panel = document.getElementById('voiceListPanel');
+  var list = document.getElementById('voiceList');
   panel.style.display = 'block';
   list.innerHTML = '<p style="color:#999;">加载中...</p>';
-  try {
-    const resp = await fetch(`${API}/api/v1/voices`);
-    const data = await resp.json();
-    const voices = data.voices || [];
+
+  fetch(API + '/v1/voices').then(function(resp) {
+    return resp.json();
+  }).then(function(data) {
+    var voices = data.voices || [];
     if (voices.length === 0) {
       list.innerHTML = '<p style="color:#999;">没有找到音色</p>';
       return;
     }
-    list.innerHTML = voices.map(v => `
-      <div style="padding:8px 12px;border-bottom:1px solid #eee;display:flex;justify-content:space-between;align-items:center;">
-        <div>
-          <strong>${v.voice_id || v.name || '未知'}</strong>
-          <span style="font-size:.8rem;color:#666;margin-left:8px;">${v.type || ''}</span>
-        </div>
-        <button class="btn btn-secondary" style="padding:4px 12px;font-size:.8rem;"
-                onclick="useVoice('${v.voice_id || v.name}')">使用</button>
-      </div>
-    `).join('');
-  } catch (err) {
-    list.innerHTML = `<p style="color:red;">❌ ${err.message}</p>`;
-  }
+    var html = '';
+    for (var i = 0; i < voices.length; i++) {
+      var v = voices[i];
+      var voiceId = v.voice_id || v.name || '未知';
+      var voiceType = v.type || '';
+      html += '<div style="padding:8px 12px;border-bottom:1px solid #eee;display:flex;justify-content:space-between;align-items:center;">' +
+        '<div>' +
+          '<strong>' + voiceId + '</strong>' +
+          '<span style="font-size:.8rem;color:#666;margin-left:8px;">' + voiceType + '</span>' +
+        '</div>' +
+        '<button class="btn btn-secondary" style="padding:4px 12px;font-size:.8rem;" ' +
+                'onclick="useVoice(\'' + voiceId + '\')">使用</button>' +
+      '</div>';
+    }
+    list.innerHTML = html;
+  }).catch(function(err) {
+    list.innerHTML = '<p style="color:red;">' + err.message + '</p>';
+  });
 }
 
 function useVoice(id) {
   document.getElementById('voiceId').value = id;
   document.getElementById('voiceListPanel').style.display = 'none';
-  document.getElementById('status').textContent = `✅ 已选择音色: ${id}`;
+  document.getElementById('status').textContent = '已选择音色: ' + id;
 }
 
-async function createLongText() {
-  const status = document.getElementById('longTextStatus');
-  const text = document.getElementById('longText').value.trim();
-  if (!text) { status.textContent = '⚠️ 请输入文本'; return; }
-  status.textContent = '⏳ 提交任务...';
-  try {
-    const resp = await fetch(`${API}/api/v1/speech/long-text`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: document.getElementById('model').value,
-        text,
-        voice_id: document.getElementById('voiceId').value,
-        speed: parseFloat(document.getElementById('speed').value),
-        format: 'mp3',
-        stream: false,
-      }),
-    });
-    const data = await resp.json();
-    const taskId = data.task_id || data.id;
-    status.textContent = `✅ 任务已提交: ${taskId}，正在轮询...`;
-    pollLongText(taskId);
-  } catch (err) {
-    status.textContent = '❌ ' + err.message;
+function createLongText() {
+  var status = document.getElementById('longTextStatus');
+  var text = document.getElementById('longText').value.trim();
+  if (!text) {
+    status.textContent = '请输入文本';
+    return;
   }
+  status.textContent = '提交任务...';
+
+  var payload = {
+    model: document.getElementById('model').value,
+    text: text,
+    voice_id: document.getElementById('voiceId').value,
+    speed: parseFloat(document.getElementById('speed').value),
+    format: 'mp3',
+    stream: false
+  };
+
+  fetch(API + '/v1/speech/long-text', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function(resp) {
+    return resp.json();
+  }).then(function(data) {
+    var taskId = data.task_id || data.id;
+    status.textContent = '任务已提交: ' + taskId + '，正在轮询...';
+    pollLongText(taskId);
+  }).catch(function(err) {
+    status.textContent = '错误: ' + err.message;
+  });
 }
 
-async function pollLongText(taskId) {
-  const status = document.getElementById('longTextStatus');
-  const player = document.getElementById('longTextPlayer');
-  try {
-    for (let i = 0; i < 60; i++) {
-      const resp = await fetch(`${API}/api/v1/speech/long-text/${taskId}`);
-      const data = await resp.json();
-      const fileId = data.file_id || data.data?.file_id;
+function pollLongText(taskId) {
+  var status = document.getElementById('longTextStatus');
+  var player = document.getElementById('longTextPlayer');
+  var pollCount = 0;
+  var maxPolls = 60;
+
+  function doPoll() {
+    if (pollCount >= maxPolls) {
+      status.textContent = '轮询超时';
+      return;
+    }
+    pollCount++;
+    fetch(API + '/v1/speech/long-text/' + taskId).then(function(resp) {
+      return resp.json();
+    }).then(function(data) {
+      var fileId = data.file_id || (data.data && data.data.file_id);
       if (fileId) {
-        const audioUrl = `${API}/api/v1/speech/long-text/download/${fileId}`;
+        var audioUrl = API + '/v1/speech/long-text/download/' + fileId;
         document.getElementById('longTextAudio').src = audioUrl;
         player.style.display = 'block';
-        status.textContent = `✅ 长文本合成完成！ (file_id: ${fileId})`;
+        status.textContent = '长文本合成完成！ (file_id: ' + fileId + ')';
         return;
       }
-      const statusStr = data.status || (data.data ? data.data.status : '');
-      status.textContent = `⏳ 等待中... (${statusStr || '处理中'}) 第 ${i+1} 次轮询`;
-      await new Promise(r => setTimeout(r, 2000));
-    }
-    status.textContent = '⏰ 轮询超时';
-  } catch (err) {
-    status.textContent = '❌ ' + err.message;
+      var statusStr = data.status || (data.data ? data.data.status : '');
+      status.textContent = '等待中... (' + (statusStr || '处理中') + ') 第 ' + pollCount + ' 次轮询';
+      setTimeout(doPoll, 2000);
+    }).catch(function(err) {
+      status.textContent = '错误: ' + err.message;
+    });
   }
+
+  doPoll();
 }
 </script>
 </body>

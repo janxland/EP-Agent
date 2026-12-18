@@ -4,6 +4,7 @@ import { FormEvent, type ReactNode, useState } from 'react'
 import { AudioLines } from 'lucide-react'
 import { synthesizeSpeech } from '@/shared/api/domains/speech'
 import { getErrorMessage } from '@/shared/lib/errors'
+import { uuid } from '@/lib/uuid'
 import { useConsoleStore } from '@/state/console-store'
 import { Field, Input, PrimaryButton, Select, Textarea } from '@/components/ui/form-controls'
 import { ErrorNotice, GatewayRequired, LoadingNotice } from '@/components/ui/status'
@@ -23,9 +24,9 @@ export function SpeechPanel({ gatewayUrl, onConfigure }: { gatewayUrl: string; o
 
   const submit = async (event: FormEvent) => {
     event.preventDefault(); if (!text.trim()) return
-    const id = crypto.randomUUID(); setLoading(true); setError(''); setResult(undefined)
+    const id = uuid(); setLoading(true); setError(''); setResult(undefined)
     addRun({ id, capability: 'speech', label: `Speech · ${model}`, status: 'running', startedAt: Date.now() })
-    try { const value = await synthesizeSpeech({ model, text: text.trim(), voiceId: voiceId.trim() || undefined, speed, format }); setResult(value); finishRun(id, 'succeeded') }
+    try { const value = await synthesizeSpeech({ model, text: text.trim(), voiceId: voiceId.trim() || undefined, speed, format, run_id: id }); setResult(value); finishRun(id, 'succeeded') }
     catch (caught) { setError(getErrorMessage(caught)); finishRun(id, 'failed') }
     finally { setLoading(false) }
   }

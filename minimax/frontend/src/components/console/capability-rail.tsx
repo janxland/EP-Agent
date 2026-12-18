@@ -1,7 +1,7 @@
 'use client'
 
 import { Boxes } from 'lucide-react'
-import { capabilities } from '@/shared/constants/capabilities'
+import { capabilities, DISABLED_CAPABILITIES } from '@/shared/constants/capabilities'
 import { useConsoleStore } from '@/state/console-store'
 
 export function CapabilityRail() {
@@ -15,8 +15,21 @@ export function CapabilityRail() {
         {capabilities.map((item) => {
           const Icon = item.icon
           const active = capability === item.id
+          const disabled = DISABLED_CAPABILITIES.has(item.id)
           return (
-            <button key={item.id} type="button" onClick={() => setCapability(item.id)} title={`${item.label} · ${item.description}`} className={`group flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[10px] font-medium transition ${active ? 'bg-orange-500 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+            <button
+              key={item.id}
+              type="button"
+              disabled={disabled}
+              onClick={() => setCapability(item.id)}
+              title={`${item.label} · ${item.description}${disabled ? '（暂不可用）' : ''}`}
+              className={`group flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[10px] font-medium transition
+                ${disabled ? 'cursor-not-allowed opacity-35' : ''}
+                ${active && !disabled ? 'bg-orange-500 text-white' : ''}
+                ${!active && !disabled ? 'text-zinc-400 hover:bg-white/10 hover:text-white' : ''}
+                ${active && disabled ? 'bg-white/5 text-zinc-600' : ''}
+              `}
+            >
               <Icon className="h-[18px] w-[18px]" strokeWidth={1.8} />
               <span>{item.shortLabel}</span>
             </button>

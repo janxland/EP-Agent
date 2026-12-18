@@ -10,6 +10,7 @@ export type SpeechRequest = {
   pitch?: number
   format?: 'mp3' | 'wav' | 'pcm' | 'flac'
   languageBoost?: string
+  run_id?: string  // 后端据此更新任务状态，不依赖前端回调
 }
 
 export type SpeechResponse = JobRecord | { audioUrl: string; jobId?: string; durationMs?: number }

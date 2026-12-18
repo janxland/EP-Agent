@@ -9,11 +9,16 @@ export type TextChatRequest = {
   topP?: number
 }
 
+type OpenAIDelta = { content?: string; role?: string }
+type OpenAIChoice = { index: number; delta: OpenAIDelta; finish_reason?: string | null }
+
 export type TextStreamDelta = {
   delta?: string
   content?: string
   text?: string
   error?: { message?: string }
+  /** OpenAI-compatible chat completion chunk format */
+  choices?: OpenAIChoice[]
 }
 
 export async function streamTextChat(
@@ -27,7 +32,13 @@ export async function streamTextChat(
       try {
         const payload = JSON.parse(event.data) as TextStreamDelta
         if (payload.error?.message) throw new Error(payload.error.message)
-        const delta = payload.delta ?? payload.content ?? payload.text
+        // OpenAI-compatible format: choices[0].delta.content
+        // Fallback to legacy flat fields: delta / content / text
+        const delta =
+          payload.choices?.[0]?.delta?.content ??
+          payload.delta ??
+          payload.content ??
+          payload.text
         if (delta) options.onDelta(delta)
         else options.onMeta?.(payload)
       } catch (error) {

@@ -111,19 +111,19 @@ let pollActive = true;
 async function queryVideoTask() {
   const taskId = document.getElementById('videoTaskId').value.trim();
   if (!taskId) { alert('请输入 Task ID'); return; }
-  await queryTask(`/api/v1/videos/query/${taskId}`, '视频任务');
+  await queryTask(`/v1/videos/query/${taskId}`, '视频任务');
 }
 
 async function queryTTSTask() {
   const taskId = document.getElementById('ttsTaskId').value.trim();
   if (!taskId) { alert('请输入 Task ID'); return; }
-  await queryTask(`/api/v1/speech/long-text/${taskId}`, '长文本 TTS');
+  await queryTask(`/v1/speech/long-text/${taskId}`, '长文本 TTS');
 }
 
 async function queryGenericTask() {
   const taskId = document.getElementById('genericTaskId').value.trim();
   if (!taskId) { alert('请输入 Task ID'); return; }
-  await queryTask(`/api/v1/jobs/${taskId}`, '通用任务');
+  await queryTask(`/v1/jobs/${taskId}`, '通用任务');
 }
 
 async function queryTask(url, label) {
@@ -145,8 +145,8 @@ async function queryTask(url, label) {
       content.innerHTML += `
         <div style="margin-top:12px;padding:12px;background:#e8f5e9;border-radius:8px;">
           <p><strong>✅ 有结果文件!</strong> file_id: ${fileId}</p>
-          <button class="btn btn-success" onclick="window.open('${API}/api/v1/media/${fileId}','_blank')">▶️ 播放/查看</button>
-          <button class="btn btn-secondary" onclick="window.open('${API}/api/v1/files/${fileId}/content','_blank')">📥 下载</button>
+          <button class="btn btn-success" onclick="window.open('${API}/v1/media/${fileId}','_blank')">▶️ 播放/查看</button>
+          <button class="btn btn-secondary" onclick="window.open('${API}/v1/files/${fileId}/content','_blank')">📥 下载</button>
         </div>`;
     }
   } catch (err) {
@@ -171,7 +171,7 @@ async function pollVideoTask() {
     pollLog.textContent += `[${i+1}] 查询中...\n`;
     pollLog.scrollTop = pollLog.scrollHeight;
     try {
-      const resp = await fetch(`${API}/api/v1/videos/query/${taskId}`);
+      const resp = await fetch(`${API}/v1/videos/query/${taskId}`);
       const data = await resp.json();
       const status = data.status || data.data?.status || 'unknown';
       pollLog.textContent += `  → 状态: ${status}\n`;
@@ -186,7 +186,7 @@ async function pollVideoTask() {
         document.getElementById('resultLabel').textContent = '✅ 任务完成！';
         content.innerHTML = `
           <div style="margin-bottom:12px;">
-            <video controls src="${API}/api/v1/media/${fileId}" style="max-width:100%;border-radius:8px;"></video>
+            <video controls src="${API}/v1/media/${fileId}" style="max-width:100%;border-radius:8px;"></video>
           </div>
           <pre>${JSON.stringify(data, null, 2)}</pre>`;
         stopBtn.style.display = 'none';

@@ -134,7 +134,7 @@ async function textToVideo() {
   status.innerHTML = '<div class="loading"><div class="spinner"></div>🎬 提交视频生成任务...</div>';
   result.innerHTML = '';
   try {
-    const resp = await fetch(`${API}/api/v1/videos/generations`, {
+    const resp = await fetch(`${API}/v1/videos/generations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -170,11 +170,11 @@ async function imageToVideo() {
       const formData = new FormData();
       formData.append('file', file);
       formData.append('purpose', 'general');
-      const uploadResp = await fetch(`${API}/api/v1/files/upload?purpose=general`, { method: 'POST', body: formData });
+      const uploadResp = await fetch(`${API}/v1/files/upload?purpose=general`, { method: 'POST', body: formData });
       const uploadData = await uploadResp.json();
       imageUrl = uploadData.file_id;
     }
-    const resp = await fetch(`${API}/api/v1/videos/generations`, {
+    const resp = await fetch(`${API}/v1/videos/generations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -208,14 +208,14 @@ async function pollVideoTask(taskId, status, resultDiv) {
     log.scrollTop = log.scrollHeight;
     await new Promise(r => setTimeout(r, 3000));
     try {
-      const resp = await fetch(`${API}/api/v1/videos/query/${taskId}`);
+      const resp = await fetch(`${API}/v1/videos/query/${taskId}`);
       const data = await resp.json();
       const statusStr = data.status || data.data?.status || 'unknown';
       log.textContent += `  → 状态: ${statusStr}\n`;
 
       const fileId = data.file_id || data.data?.file_id;
       if (fileId) {
-        const videoUrl = `${API}/api/v1/media/${fileId}`;
+        const videoUrl = `${API}/v1/media/${fileId}`;
         log.textContent += `  ✅ 完成! file_id: ${fileId}\n`;
         const card = document.createElement('div');
         card.className = 'result-card';
@@ -247,7 +247,7 @@ async function queryVideo() {
   if (!taskId) { alert('请输入 Task ID'); return; }
   document.getElementById('queryStatus').textContent = '⏳ 查询中...';
   try {
-    const resp = await fetch(`${API}/api/v1/videos/query/${taskId}`);
+    const resp = await fetch(`${API}/v1/videos/query/${taskId}`);
     const data = await resp.json();
     document.getElementById('queryResult').innerHTML = `<pre style="font-size:.8rem;background:#f0f0f0;padding:12px;border-radius:8px;overflow:auto;">${JSON.stringify(data, null, 2)}</pre>`;
     document.getElementById('queryStatus').textContent = '✅ 查询完成';

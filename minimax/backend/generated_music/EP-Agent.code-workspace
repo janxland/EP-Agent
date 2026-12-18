@@ -1,0 +1,13 @@
+{
+	"folders": [
+		{
+			"path": "../../.."
+		},
+		{
+			"path": "../../../../../cubyfun-inc/cuby-transcribe"
+		},
+		{
+			"path": "../../../../autochord-main"
+		}
+	]
+}

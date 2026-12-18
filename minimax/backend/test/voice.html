@@ -145,7 +145,7 @@ async function listAllVoices() {
   const list = document.getElementById('voiceList');
   list.innerHTML = '<p style="color:#999;">加载中...</p>';
   try {
-    const resp = await fetch(`${API}/api/v1/voices?voice_type=all`);
+    const resp = await fetch(`${API}/v1/voices?voice_type=all`);
     const data = await resp.json();
     const voices = data.voices || data.data?.voices || [];
     if (voices.length === 0) {
@@ -189,7 +189,7 @@ async function uploadCloneFile() {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('purpose', 'voice_clone');
-    const resp = await fetch(`${API}/api/v1/files/upload?purpose=voice_clone`, {
+    const resp = await fetch(`${API}/v1/files/upload?purpose=voice_clone`, {
       method: 'POST',
       body: formData,
     });
@@ -213,7 +213,7 @@ async function cloneVoice() {
   if (!voiceId || !fileId) { status.textContent = '⚠️ 请填写 voice_id 和 file_id'; return; }
   status.textContent = '⏳ 创建音色克隆...';
   try {
-    const resp = await fetch(`${API}/api/v1/voice-clones`, {
+    const resp = await fetch(`${API}/v1/voice-clones`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ voice_id: voiceId, file_id: fileId }),
@@ -236,7 +236,7 @@ async function testVoice() {
   status.textContent = '⏳ 合成中...';
   player.style.display = 'none';
   try {
-    const resp = await fetch(`${API}/api/v1/speech/synthesize`, {
+    const resp = await fetch(`${API}/v1/speech/synthesize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'speech-2.8-hd', text, voice_id: voiceId, stream: false }),
@@ -257,7 +257,7 @@ async function designVoice() {
   if (!prompt) { status.textContent = '⚠️ 请输入音色描述'; return; }
   status.textContent = '⏳ 设计音色中...';
   try {
-    const resp = await fetch(`${API}/api/v1/voices/design`, {
+    const resp = await fetch(`${API}/v1/voices/design`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

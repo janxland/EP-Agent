@@ -128,7 +128,7 @@ async function textToImage() {
   result.innerHTML = '';
 
   try {
-    const resp = await fetch(`${API}/api/v1/images/generations`, {
+    const resp = await fetch(`${API}/v1/images/generations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -163,13 +163,13 @@ async function imageToImage() {
       const formData = new FormData();
       formData.append('file', file);
       formData.append('purpose', 'general');
-      const uploadResp = await fetch(`${API}/api/v1/files/upload?purpose=general`, { method: 'POST', body: formData });
+      const uploadResp = await fetch(`${API}/v1/files/upload?purpose=general`, { method: 'POST', body: formData });
       const uploadData = await uploadResp.json();
       imageUrl = uploadData.file_id;
       if (!imageUrl) throw new Error('文件上传失败');
     }
 
-    const resp = await fetch(`${API}/api/v1/images/generations`, {
+    const resp = await fetch(`${API}/v1/images/generations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -196,7 +196,7 @@ function renderImageResult(data, status, resultDiv) {
     let html = imageList.map(img => {
       const url = img.url || img.image_url || img.file_id || '';
       const fileId = img.file_id || '';
-      const displayUrl = url.startsWith('http') ? url : `${API}/api/v1/media/${fileId}`;
+      const displayUrl = url.startsWith('http') ? url : `${API}/v1/media/${fileId}`;
       return `<div class="image-card"><img src="${displayUrl}" alt="生成图像"><div class="info">${fileId ? `file_id: ${fileId}` : ''}</div></div>`;
     }).join('');
     resultDiv.innerHTML = html;
@@ -208,7 +208,7 @@ function renderImageResult(data, status, resultDiv) {
     // 尝试从 file_id 构造
     const fileId = data.file_id || data.data?.file_id;
     if (fileId) {
-      resultDiv.innerHTML = `<div class="image-card"><img src="${API}/api/v1/media/${fileId}" alt="生成图像"></div>`;
+      resultDiv.innerHTML = `<div class="image-card"><img src="${API}/v1/media/${fileId}" alt="生成图像"></div>`;
       status.textContent = `✅ 生成完成 (file_id: ${fileId})`;
     } else {
       resultDiv.innerHTML = `<pre style="font-size:.8rem;background:#f0f0f0;padding:12px;border-radius:8px;overflow:auto;">${JSON.stringify(data, null, 2)}</pre>`;

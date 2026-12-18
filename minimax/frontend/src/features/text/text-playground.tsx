@@ -1,9 +1,10 @@
 'use client'
 
-import { FormEvent, useRef, useState } from 'react'
+import { FormEvent, useEffect, useRef, useState } from 'react'
 import { Eraser, Send, Square } from 'lucide-react'
 import { streamTextChat, type TextMessage } from '@/shared/api/domains/text'
 import { getErrorMessage } from '@/shared/lib/errors'
+import { uuid } from '@/lib/uuid'
 import { useConsoleStore } from '@/state/console-store'
 import { Field, Input, PrimaryButton, SecondaryButton, Textarea } from '@/components/ui/form-controls'
 import { ErrorNotice, GatewayRequired } from '@/components/ui/status'
@@ -18,12 +19,19 @@ export function TextPlayground({ gatewayUrl, onConfigure }: { gatewayUrl: string
   const controllerRef = useRef<AbortController | null>(null)
   const messages = useConsoleStore((state) => state.chatMessages)
   const streamText = useConsoleStore((state) => state.streamText)
+  const ready = useConsoleStore((state) => state.ready)
   const addMessage = useConsoleStore((state) => state.addChatMessage)
   const setStreamText = useConsoleStore((state) => state.setStreamText)
   const appendStreamText = useConsoleStore((state) => state.appendStreamText)
   const clearChat = useConsoleStore((state) => state.clearChat)
   const addRun = useConsoleStore((state) => state.addRun)
   const finishRun = useConsoleStore((state) => state.finishRun)
+  const hydrate = useConsoleStore((state) => state.hydrate)
+
+  // 页面加载时从后端 SQLite 恢复持久化数据
+  useEffect(() => {
+    if (!ready) hydrate()
+  }, [ready, hydrate])
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -32,8 +40,8 @@ export function TextPlayground({ gatewayUrl, onConfigure }: { gatewayUrl: string
     setError('')
     setInput('')
     setStreamText('')
-    addMessage({ id: crypto.randomUUID(), role: 'user', content: prompt })
-    const runId = crypto.randomUUID()
+    addMessage({ id: uuid(), role: 'user', content: prompt })
+    const runId = uuid()
     addRun({ id: runId, capability: 'text', label: `Text · ${model}`, status: 'running', startedAt: Date.now() })
     const controller = new AbortController()
     controllerRef.current = controller
@@ -53,12 +61,12 @@ export function TextPlayground({ gatewayUrl, onConfigure }: { gatewayUrl: string
           appendStreamText(delta)
         },
       })
-      if (completed) addMessage({ id: crypto.randomUUID(), role: 'assistant', content: completed })
+      if (completed) addMessage({ id: uuid(), role: 'assistant', content: completed })
       setStreamText('')
       finishRun(runId, 'succeeded')
     } catch (caught) {
       const aborted = caught instanceof DOMException && caught.name === 'AbortError'
-      if (completed) addMessage({ id: crypto.randomUUID(), role: 'assistant', content: completed })
+      if (completed) addMessage({ id: uuid(), role: 'assistant', content: completed })
       setStreamText('')
       setError(getErrorMessage(caught))
       finishRun(runId, aborted ? 'cancelled' : 'failed')

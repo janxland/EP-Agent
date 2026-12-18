@@ -31,3 +31,6 @@ export const capabilities: CapabilityDefinition[] = [
 ]
 
 export const capabilityById = Object.fromEntries(capabilities.map((item) => [item.id, item])) as Record<CapabilityId, CapabilityDefinition>
+
+/** 当前非测试目标的能力（置灰禁用，路由可进但不显示面板） */
+export const DISABLED_CAPABILITIES: ReadonlySet<CapabilityId> = new Set(['text', 'image', 'video'])

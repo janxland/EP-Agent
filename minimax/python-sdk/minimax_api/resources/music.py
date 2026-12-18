@@ -19,10 +19,11 @@ class MusicResource:
         model: str,
         prompt: Optional[str] = None,
         lyrics: Optional[str] = None,
+        reference_file_id: Optional[str] = None,
         extra: Optional[Mapping[str, Any]] = None,
         **kwargs: Any,
     ) -> GenerationResult:
-        return self._generate(model=model, prompt=prompt, lyrics=lyrics, extra=extra, **kwargs)
+        return self._generate(model=model, prompt=prompt, lyrics=lyrics, reference_file_id=reference_file_id, extra=extra, **kwargs)
 
     def lyrics_generation(
         self,
@@ -92,8 +93,24 @@ class AsyncMusicResource:
     def __init__(self, transport: AsyncTransport) -> None:
         self._transport = transport
 
-    async def music_generation(self, *, extra=None, **values: Any) -> GenerationResult:
-        return await self._generate(extra=extra, **values)
+    async def music_generation(
+        self,
+        *,
+        model: str,
+        prompt: Optional[str] = None,
+        lyrics: Optional[str] = None,
+        reference_file_id: Optional[str] = None,
+        extra: Optional[Mapping[str, Any]] = None,
+        **kwargs: Any,
+    ) -> GenerationResult:
+        return await self._generate(
+            model=model,
+            prompt=prompt,
+            lyrics=lyrics,
+            reference_file_id=reference_file_id,
+            extra=extra,
+            **kwargs,
+        )
 
     async def lyrics_generation(
         self, *, mode: str, prompt=None, lyrics=None, title=None, extra=None
